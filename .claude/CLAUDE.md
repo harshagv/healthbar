@@ -8,6 +8,14 @@ build tooling, scripts and CI at the root are generic over the app name.
 - **MiniMe** — hydration tracking and 60-minute eye breaks, fronted by a
   pixel-art character. Personal use; not distributed.
 
+It also holds browser extensions under `extensions/`, which share nothing with
+the Swift apps but the repo and the release conventions:
+
+- **Snap Vanish** (`extensions/snap-vanish/`) — Chrome MV3. Snap your fingers
+  on camera in Meet/Teams and dissolve into dust; mic mutes, the learned room
+  stays. MediaPipe runs locally in a blob worker. See its own README for the
+  realm/CSP constraints that shape the architecture.
+
 ## Repo layout
 
 ```
@@ -15,10 +23,17 @@ apps/<Name>/Sources/              Swift sources (+ SwiftPM resources)
 apps/<Name>/Resources/            Info.plist (required), AppIcon.icns (optional)
 apps/<Name>/<Name>.entitlements   optional, Developer ID builds only
 apps/<Name>/Art/                  master art that is processed, not shipped
+
+extensions/<name>/manifest.json   browser extension root (MV3)
+extensions/<name>/src/            extension sources
+extensions/<name>/src/vendor/     fetched runtime/models, never committed
+extensions/<name>/scripts/        fetch-vendor.sh and friends
 ```
 
 Adding an app = a directory in that shape + a target and product in
-`Package.swift`. Nothing else needs to change.
+`Package.swift`. Adding an extension = a directory under `extensions/` with a
+`manifest.json`. Both CI workflows discover their own kind, so neither needs a
+change.
 
 ## Commands
 
@@ -31,6 +46,9 @@ Adding an app = a directory in that shape + a target and product in
 - `swift scripts/make_cheer_sprite.swift "$PWD" [scale]` — rebuild the full-body
   `cheer_*` frames by compositing `wave` onto `idle`'s legs. Run it *after*
   `slice_sprites.swift`; it consumes that script's output, not the sheet.
+- `extensions/snap-vanish/scripts/fetch-vendor.sh` — download MediaPipe
+  (~26MB) into `extensions/snap-vanish/src/vendor/`. Required before loading
+  the extension unpacked; CI runs it before zipping, with the result cached.
 - `swift scripts/slice_sprites.swift "$PWD" [sourceFile]` — regenerate MiniMe's
   sprite frames (defaults to `source_adobe.png`; keys off alpha when the sheet
   has one, otherwise flood-fills from the edges)
@@ -127,6 +145,9 @@ deferral asks whether the camera is busy — MiniMe never captures video.
 - **Homebrew source build** uses `swift build --disable-sandbox` (SwiftPM's
   nested sandbox fails inside Homebrew's sandbox). Keep that flag in `build.sh`.
 - **No AirPods haptics API** — nudges are sound/voice/notification only.
+- **Parse tag prefixes with `${TAG%-v*}`, never `%%`.** `%%` strips the
+  *longest* `-v*` suffix, so `snap-vanish-v0.1.0` yields `snap` and the tag
+  matches nothing. Any component whose name contains `-v` hits this.
 - **Resource bundles are per-app.** SwiftPM drops `<Package>_<Target>.bundle`
   into a bin directory *shared by every product*, so `build.sh` copies only
   `*_<AppName>.bundle`. A bare `*.bundle` glob staples one app's resources into
@@ -150,7 +171,11 @@ deferral asks whether the camera is busy — MiniMe never captures video.
 - Tag routing:
   - `v1.2.3` → **every app**, published together on one release
   - `minime-v0.1.0` / `<app>-v*` → that app alone
-  - branch push, PR or manual run → every app, build only, nothing published
+  - `snap-vanish-v0.1.0` / `<ext>-v*` → that **extension**, via
+    `.github/workflows/extensions.yml`; `release.yml` recognises the prefix as
+    a directory under `extensions/` and bows out with a notice instead of
+    failing. A prefix matching neither still errors, so typos stay loud.
+  - branch push, PR or manual run → every app and every extension, build only
 - Matrix jobs append to the same release, which is what lets one `v*` tag put
   every app's bundles on a single release page.
 - Both apps have a Homebrew cask (`Casks/upright.rb`, `Casks/minime.rb`). The

@@ -1,0 +1,213 @@
+name: Build extensions
+
+# Packages every browser extension under extensions/ into an installable zip,
+# uploads it as an artifact on each run, and attaches it to a GitHub Release on
+# a <name>-v<version> tag.
+#
+# Separate from release.yml on purpose: that workflow burns macOS runners to
+# build Swift apps from apps/, and has nothing to say about a browser
+# extension. Extensions are discovered from the directory, so adding a second
+# one needs a folder, not a change here.
+#
+# Tag routing:
+#   snap-vanish-v0.1.0  -> that extension, published
+#   push / PR / manual  -> every extension, zip as artifact only
+#   v1.2.3              -> ignored; that belongs to the macOS apps
+on:
+  push:
+    branches: [main]
+    tags:
+      - "*-v*"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extensions-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  discover:
+    name: Discover extensions
+    runs-on: ubuntu-latest
+    outputs:
+      extensions: ${{ steps.plan.outputs.extensions }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out which extensions to build
+        id: plan
+        run: |
+          set -euo pipefail
+          ALL="$(find extensions -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2>/dev/null | sort || true)"
+          if [ -z "$ALL" ]; then
+            echo "::notice::no extensions under extensions/"
+            echo "extensions=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Extensions in repo:"; echo "$ALL" | sed 's/^/  /'
+
+          SELECTED="$ALL"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            # %% strips the LONGEST -v* suffix, which mangles any name containing
+            # "-v" (snap-vanish became "snap"). % takes the shortest.
+            PREFIX="${TAG%-v*}"
+            SELECTED="$(echo "$ALL" | awk -v p="$PREFIX" 'tolower($0) == tolower(p)')"
+            if [ -z "$SELECTED" ]; then
+              # Almost certainly an apps/ tag; release.yml owns those.
+              echo "::notice::tag '$TAG' names no extension — leaving it to release.yml"
+              echo "extensions=[]" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Tag $TAG selects: $SELECTED"
+          fi
+
+          # Fail early on anything the packaging step could never produce.
+          MISSING=""
+          for e in $SELECTED; do
+            [ -f "extensions/$e/manifest.json" ] || MISSING="$MISSING $e"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::missing manifest.json for:$MISSING"
+            exit 1
+          fi
+
+          JSON="$(echo "$SELECTED" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          echo "extensions=$JSON" >> "$GITHUB_OUTPUT"
+          echo "Matrix: $JSON"
+
+  package:
+    name: Package ${{ matrix.extension }}
+    needs: discover
+    if: needs.discover.outputs.extensions != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ${{ fromJSON(needs.discover.outputs.extensions) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate manifest and scripts
+        working-directory: extensions/${{ matrix.extension }}
+        run: |
+          set -euo pipefail
+          python3 -c "import json; m=json.load(open('manifest.json')); print('manifest v%s, name %s' % (m['version'], m['name']))"
+
+          # Chrome rejects the whole extension with one unhelpful line if any
+          # referenced file is missing, so check them here instead.
+          python3 - <<'PY'
+          import json, sys, os
+          m = json.load(open("manifest.json"))
+          missing = []
+          def check(p):
+              if "*" in p: return
+              if not os.path.exists(p): missing.append(p)
+          check(m["background"]["service_worker"])
+          check(m["action"]["default_popup"])
+          for group in m.get("content_scripts", []):
+              for f in group.get("js", []): check(f)
+          for _, p in m.get("icons", {}).items(): check(p)
+          for war in m.get("web_accessible_resources", []):
+              for r in war.get("resources", []): check(r)
+          if missing:
+              print("::error::manifest references missing files: " + ", ".join(missing))
+              sys.exit(1)
+          print("all manifest file references resolve")
+          PY
+
+          for f in $(find src -name '*.js' -not -path '*/vendor/*'); do
+            node --check "$f" || { echo "::error::syntax error in $f"; exit 1; }
+          done
+          echo "javascript syntax OK"
+
+      # The models are ~26MB and identical between runs; only re-download when
+      # the fetch script itself changes.
+      - name: Cache vendored runtime
+        uses: actions/cache@v4
+        with:
+          path: extensions/${{ matrix.extension }}/src/vendor
+          key: vendor-${{ matrix.extension }}-${{ hashFiles(format('extensions/{0}/scripts/fetch-vendor.sh', matrix.extension)) }}
+
+      - name: Fetch vendored runtime
+        working-directory: extensions/${{ matrix.extension }}
+        run: |
+          if [ -f scripts/fetch-vendor.sh ]; then
+            chmod +x scripts/fetch-vendor.sh
+            ./scripts/fetch-vendor.sh
+          else
+            echo "no fetch-vendor.sh — nothing to vendor"
+          fi
+
+      - name: Build zip
+        id: build
+        run: |
+          set -euo pipefail
+          EXT="${{ matrix.extension }}"
+          SRC="extensions/$EXT"
+          VERSION="$(python3 -c "import json;print(json.load(open('$SRC/manifest.json'))['version'])")"
+          NAME="${EXT}-${VERSION}"
+          STAGE="$(mktemp -d)/${NAME}"
+          mkdir -p "$STAGE"
+
+          # Ship only what Chrome loads: no CI, no fetch script, no .gitignore.
+          cp "$SRC/manifest.json" "$STAGE/"
+          # An if-block, not `[ -f x ] && cp`: under `set -e` a false test as a
+          # bare compound aborts the whole script.
+          if [ -f "$SRC/README.md" ]; then cp "$SRC/README.md" "$STAGE/"; fi
+          cp -R "$SRC/src" "$SRC/icons" "$STAGE/"
+          rm -f "$STAGE/src/vendor/.gitkeep"
+
+          (cd "$(dirname "$STAGE")" && zip -qr "$GITHUB_WORKSPACE/${NAME}.zip" "$NAME")
+
+          SHA="$(sha256sum "${NAME}.zip" | awk '{print $1}')"
+          SIZE="$(du -h "${NAME}.zip" | cut -f1)"
+          {
+            echo "name=${NAME}"
+            echo "version=${VERSION}"
+            echo "sha=${SHA}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${NAME}.zip (${SIZE})"
+            echo ""
+            echo "\`sha256\` \`${SHA}\`"
+            echo ""
+            echo "**Install:** unzip, open \`chrome://extensions\`, turn on Developer mode, *Load unpacked*, pick the \`${NAME}\` folder."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: ${{ steps.build.outputs.name }}.zip
+          # Default is `warn`, which would let a silent packaging failure pass
+          # as a green run with an empty artifact.
+          if-no-files-found: error
+          retention-days: 90
+
+      # Artifacts need a GitHub login to download and expire after 90 days, so
+      # a release asset is the only link that just works for anyone.
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.build.outputs.name }}.zip
+          fail_on_unmatched_files: true
+          append_body: true
+          body: |
+            ### ${{ matrix.extension }} ${{ steps.build.outputs.version }}
+
+            1. Download `${{ steps.build.outputs.name }}.zip` below and unzip it.
+            2. Open `chrome://extensions`.
+            3. Turn on **Developer mode** (top right).
+            4. Click **Load unpacked** and choose the unzipped
+               `${{ steps.build.outputs.name }}` folder.
+
+            Everything runs locally — the models ship inside the zip, and no
+            video or audio leaves your computer.
+
+            `sha256` `${{ steps.build.outputs.sha }}`

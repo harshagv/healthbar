@@ -97,10 +97,25 @@ jobs:
                 SELECTED="$ALL"   # a plain version tag releases the whole collection
                 ;;
               *-v*)
-                PREFIX="${TAG%%-v*}"
+                # %% strips the LONGEST -v* suffix, which mangles any name containing
+                # "-v" (snap-vanish became "snap"). % takes the shortest.
+                PREFIX="${TAG%-v*}"
                 SELECTED="$(echo "$ALL" | awk -v p="$PREFIX" 'tolower($0) == tolower(p)')"
                 if [ -z "$SELECTED" ]; then
-                  echo "::error::tag '$TAG' names no app under apps/ (looked for '$PREFIX')"
+                  # The repo also holds browser extensions, which tag the same
+                  # <name>-v<version> way but are built by their own workflow.
+                  # Bow out quietly for those; still fail loudly on a typo, so
+                  # a misspelled app tag can't silently release nothing.
+                  if [ -d "extensions/$PREFIX" ]; then
+                    echo "::notice::tag '$TAG' belongs to extensions/$PREFIX — built by its own workflow, nothing to do here"
+                    {
+                      echo "apps=[]"
+                      echo "mode=none"
+                      echo "bump=patch"
+                    } >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  echo "::error::tag '$TAG' names no app under apps/ or extensions/ (looked for '$PREFIX')"
                   exit 1
                 fi
                 ;;
@@ -158,6 +173,9 @@ jobs:
   build:
     name: Build ${{ matrix.app }}
     needs: plan
+    # An extension tag resolves to an empty app list. A zero-combination matrix
+    # is skipped anyway, but saying so explicitly keeps the reason visible.
+    if: needs.plan.outputs.apps != '[]'
     runs-on: macos-14   # Apple Silicon, macOS 14 — matches the apps' min OS
     strategy:
       fail-fast: false

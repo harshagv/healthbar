@@ -1,0 +1,8 @@
+# MediaPipe runtime + models (~30MB). Fetched by scripts/fetch-vendor.sh and
+# by CI before zipping; a git repo is the wrong place for them.
+src/vendor/*
+!src/vendor/.gitkeep
+
+*.zip
+.DS_Store
+node_modules/

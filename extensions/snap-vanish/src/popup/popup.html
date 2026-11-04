@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Snap Vanish</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>Snap&nbsp;Vanish</h1>
+    <label class="switch" title="Enable snap detection">
+      <input type="checkbox" id="enabled">
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <p class="status" id="status">Checking…</p>
+
+  <div class="row actions" id="reloadRow" hidden>
+    <button id="reloadTab" class="primary">Reload this tab</button>
+  </div>
+
+  <div class="row actions">
+    <button id="snapNow" class="primary">Snap now</button>
+    <button id="capturePlate" title="Step out of frame first, then click">Capture empty room</button>
+  </div>
+
+  <div class="field">
+    <label for="sensitivity">Snap sensitivity <output id="sensitivityOut"></output></label>
+    <input type="range" id="sensitivity" min="0" max="1" step="0.05">
+    <small>Higher is easier to trigger, and easier to trigger by accident.</small>
+  </div>
+
+  <div class="field">
+    <label for="dustDurationMs">Dust duration <output id="dustDurationOut"></output></label>
+    <input type="range" id="dustDurationMs" min="400" max="4000" step="100">
+  </div>
+
+  <div class="field">
+    <label for="dustDirection">Dust direction</label>
+    <select id="dustDirection">
+      <option value="right">Blow right</option>
+      <option value="left">Blow left</option>
+      <option value="up">Drift up</option>
+      <option value="scatter">Scatter</option>
+    </select>
+  </div>
+
+  <div class="field checks">
+    <label><input type="checkbox" id="requireAudioConfirm"> Confirm with the snap sound</label>
+    <label><input type="checkbox" id="muteOnVanish"> Mute my mic when I vanish</label>
+    <label><input type="checkbox" id="syncAppMuteButton"> Also press the app's mute key</label>
+  </div>
+
+  <footer>
+    <span>Shortcut: <kbd id="shortcut">…</kbd></span>
+    <a href="#" id="editShortcut">change</a>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
