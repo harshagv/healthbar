@@ -9,6 +9,48 @@ private final class KeyableWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
+/// What `AppState` needs from the dimmer, so the tests never darken a screen.
+protocol ScreenDimming: AnyObject {
+    func begin(seconds: Int, message: String, completion: @escaping (Bool) -> Void)
+    /// Calls the break off without a word to `completion`. Does nothing when no
+    /// break is under way.
+    func cancel()
+}
+
+/// The keyboard, borrowed for the length of a break. It goes back to the app you
+/// last had in front, which needn't be the one the break began in.
+final class KeyboardLoan {
+
+    private var lender: NSRunningApplication?
+    private var observer: NSObjectProtocol?
+
+    init(from app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) {
+        follow(app)
+        observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            self?.follow(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+        }
+    }
+
+    deinit {
+        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+    }
+
+    private func follow(_ app: NSRunningApplication?) {
+        // MiniMe comes to the front too, to dim the screen or for its panel.
+        if let app, app != .current { lender = app }
+    }
+
+    /// Nobody, if another app is in front already or the last one has quit.
+    func owner(stillOurs: Bool) -> NSRunningApplication? {
+        guard stillOurs, let lender, !lender.isTerminated else { return nil }
+        return lender
+    }
+}
+
 /// Dims every display for the eye break.
 ///
 /// One window per screen at `CGShieldingWindowLevel()`, which covers the menu
@@ -18,7 +60,7 @@ private final class KeyableWindow: NSWindow {
 ///
 /// Only the screen holding the cursor gets the countdown and the Skip button;
 /// the rest just go dark.
-final class DimOverlayController {
+final class DimOverlayController: ScreenDimming {
 
     private var windows: [NSWindow] = []
     private var hosting: NSHostingView<DimContentView>?
@@ -29,6 +71,7 @@ final class DimOverlayController {
     private var total = 0
     private var message = ""
     private var completion: ((Bool) -> Void)?
+    private var keyboard: KeyboardLoan?
 
     var isActive: Bool { !windows.isEmpty }
 
@@ -81,7 +124,8 @@ final class DimOverlayController {
         }
 
         // Take focus so Esc reaches the local monitor. An accessory app has to
-        // ask for this explicitly.
+        // ask for this explicitly, and give it back when the break is over.
+        keyboard = KeyboardLoan()
         NSApp.activate(ignoringOtherApps: true)
         windows.first?.makeKeyAndOrderFront(nil)
 
@@ -110,7 +154,7 @@ final class DimOverlayController {
     }
 
     func cancel() {
-        guard isActive else { return }
+        completion = nil
         finish(taken: false)
     }
 
@@ -143,9 +187,20 @@ final class DimOverlayController {
             for window in closing { window.orderOut(nil) }
         }
 
+        returnKeyboard()
+
         let done = completion
         completion = nil
         done?(taken)
+    }
+
+    /// Only hiding our windows would leave the keyboard with an app that has none,
+    /// and your next keystrokes would go nowhere until you clicked.
+    private func returnKeyboard() {
+        defer { keyboard = nil }
+        guard let app = keyboard?.owner(stillOurs: NSApp.isActive) else { return }
+        NSApp.yieldActivation(to: app)
+        app.activate(from: .current, options: [])
     }
 
     private func screenWithCursor() -> NSScreen? {

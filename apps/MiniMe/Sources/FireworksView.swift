@@ -21,7 +21,8 @@ struct FireworksView: View {
         let spin: Double
     }
 
-    private let bursts: [Burst]
+    // State, so that the show goes on where it was when the view around it changes.
+    @State private var bursts: [Burst]
     @State private var start = Date()
 
     init(burstCount: Int = 4, duration: Double = 2.6) {
@@ -36,7 +37,7 @@ struct FireworksView: View {
             Color(red: 0.95, green: 0.55, blue: 0.95)    // orchid
         ]
 
-        bursts = (0..<burstCount).map { i in
+        _bursts = State(initialValue: (0..<burstCount).map { i in
             Burst(
                 center: CGPoint(x: Double.random(in: 0.15...0.85),
                                 y: Double.random(in: 0.10...0.55)),
@@ -45,15 +46,16 @@ struct FireworksView: View {
                 sparks: Int.random(in: 10...14),
                 spin: Double.random(in: 0...(.pi * 2))
             )
-        }
+        })
     }
 
     var body: some View {
         TimelineView(.animation) { timeline in
             Canvas { context, size in
                 let now = timeline.date.timeIntervalSince(start)
-                // Pixel art: never smooth the sparks.
-                context.addFilter(.alphaThreshold(min: 0.02))
+                // Pixel art: never smooth the sparks. Not with `alphaThreshold`,
+                // which paints whatever it keeps black.
+                let crisp = FillStyle(antialiased: false)
 
                 for burst in bursts {
                     let local = now - burst.delay
@@ -79,7 +81,7 @@ struct FireworksView: View {
 
                         let side: CGFloat = p < 0.35 ? 5 : 3
                         let rect = CGRect(x: x - side / 2, y: y - side / 2, width: side, height: side)
-                        context.fill(Path(rect), with: .color(burst.color.opacity(fade)))
+                        context.fill(Path(rect), with: .color(burst.color.opacity(fade)), style: crisp)
                     }
 
                     // A brief flash at the origin as it goes off.
@@ -88,7 +90,7 @@ struct FireworksView: View {
                         let side: CGFloat = 8 * flash + 3
                         let rect = CGRect(x: origin.x - side / 2, y: origin.y - side / 2,
                                           width: side, height: side)
-                        context.fill(Path(rect), with: .color(.white.opacity(flash)))
+                        context.fill(Path(rect), with: .color(.white.opacity(flash)), style: crisp)
                     }
                 }
             }

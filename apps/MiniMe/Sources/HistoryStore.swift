@@ -40,9 +40,13 @@ final class HistoryStore: ObservableObject {
 
     private let key = "minimeHistoryDays"
     private let retentionDays = 90
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    /// What "today" means when a caller doesn't say.
+    private let clock: () -> Date
 
-    init() {
+    init(defaults: UserDefaults = .standard, clock: @escaping () -> Date = { Date() }) {
+        self.defaults = defaults
+        self.clock = clock
         load()
     }
 
@@ -59,8 +63,8 @@ final class HistoryStore: ObservableObject {
         save()
     }
 
-    func recordWater(_ ml: Int, goalML: Int, on date: Date = Date()) {
-        mutate(date, goalML: goalML) { $0.waterML = max(0, $0.waterML + ml) }
+    func recordWater(_ ml: Int, goalML: Int, on date: Date? = nil) {
+        mutate(date ?? clock(), goalML: goalML) { $0.waterML = max(0, $0.waterML + ml) }
     }
 
     /// Overwrite rather than accumulate — used when a day rolls over and we
@@ -73,15 +77,18 @@ final class HistoryStore: ObservableObject {
         save()
     }
 
-    func recordBreak(taken: Bool, goalML: Int, on date: Date = Date()) {
-        mutate(date, goalML: goalML) {
+    func waterML(on dayKey: String) -> Int { days[dayKey]?.waterML ?? 0 }
+
+    func recordBreak(taken: Bool, goalML: Int, on date: Date? = nil) {
+        mutate(date ?? clock(), goalML: goalML) {
             if taken { $0.breaksTaken += 1 } else { $0.breaksSkipped += 1 }
         }
     }
 
     /// The last `count` calendar days (oldest → newest), filling empty days so
     /// the chart never has gaps.
-    func lastDays(_ count: Int, goalML: Int, now: Date = Date()) -> [DayStat] {
+    func lastDays(_ count: Int, goalML: Int, now: Date? = nil) -> [DayStat] {
+        let now = now ?? clock()
         let calendar = Calendar.current
         var result: [DayStat] = []
         for offset in stride(from: count - 1, through: 0, by: -1) {
@@ -95,7 +102,8 @@ final class HistoryStore: ObservableObject {
     /// Consecutive days meeting the goal, counting back from yesterday. Today
     /// is included only once it's actually won, so an unfinished day never
     /// breaks a live streak.
-    func currentStreak(now: Date = Date()) -> Int {
+    func currentStreak(now: Date? = nil) -> Int {
+        let now = now ?? clock()
         let calendar = Calendar.current
         var streak = 0
         var offset = 0
@@ -130,7 +138,7 @@ final class HistoryStore: ObservableObject {
 
     private func prune() {
         let calendar = Calendar.current
-        guard let cutoff = calendar.date(byAdding: .day, value: -retentionDays, to: Date()) else { return }
+        guard let cutoff = calendar.date(byAdding: .day, value: -retentionDays, to: clock()) else { return }
         let cutoffKey = HistoryStore.dayKey(cutoff)
         days = days.filter { $0.key >= cutoffKey }   // "yyyy-MM-dd" sorts chronologically
     }

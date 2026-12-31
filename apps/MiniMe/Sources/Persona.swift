@@ -17,6 +17,8 @@ enum Persona {
         case ahead
         case goalHit
         case breakEntrance
+        case breakAfterAnHour
+        case breakUnderway
         case breakComplete
         case snooze5
         case snooze10
@@ -29,7 +31,7 @@ enum Persona {
 
     /// `{d}` is replaced with the deficit (or surplus) in millilitres,
     /// `{name}` with the user's first name.
-    private static let bank: [Beat: [String]] = [
+    static let bank: [Beat: [String]] = [
         .onPace: [
             "On schedule. As expected. I don't plan for other outcomes.",
             "Exactly where you should be. Coincidence? I don't believe in those.",
@@ -55,13 +57,22 @@ enum Persona {
             "Goal complete. I'll be quiet now. Savour it; it doesn't happen often.",
             "Announced once. Delivered once. That's the difference."
         ],
+        // Asking. The screen is still on, and he may be back after ten minutes or
+        // have been sent for, so nothing here can claim otherwise.
         .breakEntrance: [
-            "Sixty minutes you stared. I gave you all sixty. Now I'm taking twenty seconds back.",
-            "Screen's off. Eyes up. This part isn't a discussion.",
-            "An hour of work. Twenty seconds of rent. Pay up.",
             "You didn't blink. I counted.",
             "The screen will wait. It always waits. Look at something far away.",
             "I walked all the way here. Least you can do is look out a window."
+        ],
+        .breakAfterAnHour: [
+            "Sixty minutes you stared. I gave you all sixty. Now I'm taking twenty seconds back.",
+            "An hour of work. Twenty seconds of rent. Pay up."
+        ],
+        // On the dimmed screen, above "Look at something far away."
+        .breakUnderway: [
+            "Screen's off. Eyes up. This part isn't a discussion.",
+            "I'll do the counting. You do the looking.",
+            "Twenty seconds. Nobody has ever missed them."
         ],
         .breakComplete: [
             "Twenty seconds. Cheapest deal you'll make today.",
@@ -102,7 +113,7 @@ enum Persona {
     /// How often a `.behind` or `.onPace` nudge is swapped for a rare line.
     private static let rareChance = 0.12
 
-    private static var bags: [Beat: [String]] = [:]
+    static var bags: [Beat: [String]] = [:]
 
     /// Draw a line, substituting `{d}` and `{name}`.
     static func line(_ beat: Beat, deficitML: Int = 0, name: String = "Harsha") -> String {
@@ -124,10 +135,24 @@ enum Persona {
             .replacingOccurrences(of: "{name}", with: name)
     }
 
+    /// How he asks for a break. Lines that mention the hour are only for when
+    /// one has gone by.
+    static func breakQuestion(afterWholeInterval: Bool) -> String {
+        line(afterWholeInterval && Bool.random() ? .breakAfterAnHour : .breakEntrance)
+    }
+
+    /// Where the day stands against the schedule, plainly put.
+    static func pace(deficitML: Int) -> String {
+        if deficitML > 50 { return "\(deficitML) ml behind schedule." }
+        if deficitML < -50 { return "\(-deficitML) ml ahead of schedule." }
+        return "Right on pace."
+    }
+
     /// The hydration beat that matches where the day actually is.
     static func hydrationBeat(goalReached: Bool, deficitML: Int, now: Date = Date()) -> Beat {
         if goalReached { return .goalHit }
         let hour = Calendar.current.component(.hour, from: now)
+        if hour < 5 { return .offHours }
         if hour < 9 { return .morning }
         if hour >= 22 { return .lateNight }
         if deficitML > 50 { return .behind }

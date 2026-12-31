@@ -19,19 +19,41 @@ final class EyeBreakScheduler {
     /// How long to wait before re-checking when something defers a break.
     var deferMinutes: Double = 5
 
+    /// The break is owed: being asked about, or held back by a call. Until an
+    /// answer sets the next one, `timeUntilNext` only says when to look again.
+    private(set) var isOverdue = false
+    /// It is owed because a whole interval went by, as opposed to a snooze, a
+    /// second chance or a click in the panel.
+    private(set) var intervalIsUp = false
+
     /// Fired when a break is genuinely due. The owner decides what to show.
     var onDue: (() -> Void)?
 
+    private let time: TimeSource
+    private let secondsIdle: () -> TimeInterval
+    private let cameraInUse: () -> Bool
+
     private var timer: Timer?
     private var nextDue: Date?
+    private var waitsWholeInterval = false
+    private var lastCheck = Date.distantPast
     private var wakeObserver: NSObjectProtocol?
+
+    init(time: TimeSource = TimeSource(),
+         secondsIdle: @escaping () -> TimeInterval = EyeBreakScheduler.systemSecondsIdle,
+         cameraInUse: @escaping () -> Bool = EyeBreakScheduler.systemCameraInUse) {
+        self.time = time
+        self.secondsIdle = secondsIdle
+        self.cameraInUse = cameraInUse
+    }
 
     var timeUntilNext: TimeInterval? {
         guard let nextDue else { return nil }
-        return max(0, nextDue.timeIntervalSinceNow)
+        return max(0, nextDue.timeIntervalSince(time.now()))
     }
 
     func start() {
+        lastCheck = time.now()
         scheduleNext(afterMinutes: intervalMinutes)
 
         // Waking from sleep restarts the cycle rather than firing instantly —
@@ -42,11 +64,13 @@ final class EyeBreakScheduler {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            // Or the whole sleep would count as time away, on top of the hour.
+            self.lastCheck = self.time.now()
             self.scheduleNext(afterMinutes: self.intervalMinutes)
         }
 
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        timer = time.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.check()
         }
     }
@@ -62,34 +86,72 @@ final class EyeBreakScheduler {
     }
 
     func scheduleNext(afterMinutes minutes: Double) {
-        nextDue = Date().addingTimeInterval(minutes * 60)
+        nextDue = time.now().addingTimeInterval(minutes * 60)
+        waitsWholeInterval = minutes >= intervalMinutes
+        isOverdue = false
+        intervalIsUp = false
+    }
+
+    /// Ask again in a while, about the same break.
+    func postpone(minutes: Double? = nil) {
+        nextDue = time.now().addingTimeInterval((minutes ?? deferMinutes) * 60)
+        waitsWholeInterval = false
+        isOverdue = true
     }
 
     // MARK: Gating
 
     private func check() {
-        guard let due = nextDue, Date() >= due else { return }
+        pauseWhileAway()
+        guard let due = nextDue else { return }
 
-        if let reason = deferralReason() {
-            _ = reason
-            scheduleNext(afterMinutes: deferMinutes)
+        // Nothing is owed at night. The hour starts over at every look, so the
+        // first break is an hour into the day, wherever that day begins.
+        guard isWithinActiveHours else {
+            if waitsWholeInterval || time.now() >= due { scheduleNext(afterMinutes: intervalMinutes) }
+            return
+        }
+        guard time.now() >= due else { return }
+
+        isOverdue = true
+        if waitsWholeInterval { intervalIsUp = true }
+
+        if deferralReason() != nil {
+            postpone()
             return
         }
 
         onDue?()
     }
 
+    /// Time away from the desk doesn't count towards the hour, so what went by
+    /// since the last look goes back on the clock. Hands off the keyboard during
+    /// a call isn't away: those eyes are on the screen.
+    private func pauseWhileAway() {
+        let sinceLastCheck = time.now().timeIntervalSince(lastCheck)
+        lastCheck = time.now()
+        guard secondsIdle() > idlePauseMinutes * 60, !isOnCall, sinceLastCheck > 0,
+              isWithinActiveHours, let due = nextDue else { return }
+        nextDue = due.addingTimeInterval(sinceLastCheck)
+    }
+
+    private var isWithinActiveHours: Bool {
+        let hour = Calendar.current.component(.hour, from: time.now())
+        return hour >= activeStartHour && hour < activeEndHour
+    }
+
     /// Non-nil when something is due but must not interrupt right now. Hydration
     /// nudges ask this too, so a call holds back both.
     func deferralReason() -> String? {
-        let hour = Calendar.current.component(.hour, from: Date())
-        if hour < activeStartHour || hour >= activeEndHour { return "outside active hours" }
+        if !isWithinActiveHours { return "outside active hours" }
         if secondsIdle() > idlePauseMinutes * 60 { return "away from the keyboard" }
-        if cameraInUse() { return "camera is live" }
+        if isOnCall { return "camera is live" }
         return nil
     }
 
-    private func secondsIdle() -> TimeInterval {
+    var isOnCall: Bool { cameraInUse() }
+
+    static func systemSecondsIdle() -> TimeInterval {
         guard let any = CGEventType(rawValue: ~0) else { return 0 }
         return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
     }
@@ -103,7 +165,7 @@ final class EyeBreakScheduler {
     /// stayed false through every meeting. CoreMediaIO knows whether a camera is
     /// running for anyone. All of them are asked, since a call need not use the
     /// default one. Reading this opens nothing and prompts for nothing.
-    private func cameraInUse() -> Bool {
+    static func systemCameraInUse() -> Bool {
         var address = CMIOObjectPropertyAddress(
             mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
             mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),

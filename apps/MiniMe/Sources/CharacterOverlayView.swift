@@ -31,6 +31,8 @@ struct CharacterOverlayView: View {
     /// bottom-pinned character far below the screen.
     let size: CGSize
     var celebrating: Bool = false
+    /// For Reduce Motion: a cheer without the hops and the fireworks.
+    var still: Bool = false
     var characterHeight: CGFloat = 190
 
     @State private var hop: CGFloat = 0
@@ -56,27 +58,29 @@ struct CharacterOverlayView: View {
             if showBubble {
                 bubble
                     .frame(maxWidth: 500)
-                    .padding(.bottom, characterHeight - 8)
+                    // Resting on his hair, but clear of a raised hand.
+                    .padding(.bottom, characterHeight + (celebrating ? 4 : -8))
             }
 
             // Above everything, over the bubble and his head.
-            if celebrating {
+            if celebrating && !still {
                 FireworksView()
             }
         }
         .frame(width: size.width, height: size.height, alignment: .bottom)
     }
 
-    /// Two quick hops. The `wave` frames would read better as a celebration but
-    /// they're a half-body crop with no legs, so bouncing the full-body sprite
-    /// is the only way to cheer without him appearing cut off at the thigh.
+    /// Two quick hops, on top of the raised arm: up, and then down, up and down
+    /// again. In that order because he stays wherever the last animation was
+    /// headed, and that has to be the ground.
     private func startHopIfNeeded() {
-        guard celebrating else {
+        guard celebrating, !still else {
             hop = 0
             return
         }
-        withAnimation(.easeOut(duration: 0.22).repeatCount(4, autoreverses: true)) {
-            hop = -22
+        withAnimation(.easeOut(duration: 0.22)) { hop = -22 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            withAnimation(.easeIn(duration: 0.22).repeatCount(3, autoreverses: true)) { hop = 0 }
         }
     }
 

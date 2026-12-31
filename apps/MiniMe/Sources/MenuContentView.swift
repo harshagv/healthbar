@@ -2,7 +2,7 @@ import SwiftUI
 import Charts
 
 /// The menu-bar panel. Deliberately shallow: read today's numbers, log a glass,
-/// glance at the week. Anything that needs a decision lives in Settings.
+/// glance at the week. Nothing here asks for a decision.
 struct MenuContentView: View {
     @ObservedObject var state: AppState
 
@@ -36,7 +36,9 @@ struct MenuContentView: View {
                 Text(paceLine)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    // Room for the longer lines; the portrait is taller than both.
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if state.streak > 0 {
@@ -120,20 +122,18 @@ struct MenuContentView: View {
 
     // MARK: Copy
 
-    private func litres(_ ml: Int) -> String {
-        String(format: "%.1f L", Double(ml) / 1000)
+    /// One decimal, or two when one would misstate it: a glass is 0.25 L.
+    func litres(_ ml: Int) -> String {
+        String(format: ml % 100 == 0 ? "%.1f L" : "%.2f L", Double(ml) / 1000)
     }
 
-    private var paceLine: String {
+    var paceLine: String {
         if state.goalReached { return "Goal hit. Nothing left to prove today." }
         if !state.isWithinActiveHours { return "Outside active hours — MiniMe is off the clock." }
-        let deficit = state.deficitML
-        if deficit > 50 { return "\(deficit) ml behind schedule." }
-        if deficit < -50 { return "\(-deficit) ml ahead of schedule." }
-        return "Right on pace."
+        return Persona.pace(deficitML: state.deficitML)
     }
 
-    private var activeHoursLine: String {
+    var activeHoursLine: String {
         guard let seconds = state.timeUntilNextBreak else {
             return String(format: "Active %02d:00–%02d:00", state.activeStartHour, state.activeEndHour)
         }

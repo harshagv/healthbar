@@ -69,7 +69,10 @@ final class AppState: ObservableObject {
     // MARK: Live state
 
     /// Set by `AppDelegate` so the panel does no work while it's closed.
-    @Published var popoverIsOpen = false
+    @Published var popoverIsOpen = false {
+        // The minute tick may not have come round yet since the Mac woke up.
+        didSet { if popoverIsOpen { refresh() } }
+    }
 
     @Published private(set) var consumedML = 0
     @Published private(set) var deficitML = 0
@@ -78,20 +81,25 @@ final class AppState: ObservableObject {
     @Published private(set) var menuBarStep = 0
     @Published private(set) var streak = 0
 
-    let history = HistoryStore()
+    let history: HistoryStore
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let time: TimeSource
     private var tracker: HydrationTracker
     private var tick: Timer?
 
     // MARK: Nudging
 
-    private let overlay = CharacterOverlayController()
-    private let eyeBreak = EyeBreakScheduler()
-    private let dim = DimOverlayController()
+    private let overlay: CharacterPresenting
+    private let eyeBreak: EyeBreakScheduler
+    private let dim: ScreenDimming
     private var nudgeTimer: Timer?
     /// When the next nudge is due, by the clock on the wall.
     private var nextNudge = Date.distantFuture
+    /// The Mac woke to an overdue nudge, which is given a few minutes' grace.
+    private var nudgeIsInGrace = false
+    /// What he last asked included a glass, and nobody has answered that yet.
+    private var askingAboutWater = false
     private var wakeObserver: NSObjectProtocol?
 
     private let eyeBreakIntervalMinutes = 60.0
@@ -107,7 +115,19 @@ final class AppState: ObservableObject {
     /// A nudge and a break due within this long of each other share a prompt.
     private let foldMinutes = 10.0
 
-    init() {
+    /// Every argument is a seam for the tests; the app passes none of them.
+    init(defaults: UserDefaults = .standard,
+         time: TimeSource = TimeSource(),
+         overlay: CharacterPresenting = CharacterOverlayController(),
+         eyeBreak: EyeBreakScheduler = EyeBreakScheduler(),
+         dim: ScreenDimming = DimOverlayController()) {
+        self.defaults = defaults
+        self.time = time
+        self.overlay = overlay
+        self.eyeBreak = eyeBreak
+        self.dim = dim
+        history = HistoryStore(defaults: defaults, clock: time.now)
+
         // Defaults chosen in the design pass: 5 L, 250 ml per log, 08:00–22:00.
         let goal  = defaults.object(forKey: Keys.goalML) as? Int ?? 5000
         let log   = defaults.object(forKey: Keys.logML) as? Int ?? 250
@@ -121,15 +141,18 @@ final class AppState: ObservableObject {
         speechEnabled   = defaults.bool(forKey: Keys.speech)
         personalVoiceID = defaults.string(forKey: Keys.voiceID) ?? ""
 
-        tracker = HydrationTracker(goalML: goal, activeStartHour: start, activeEndHour: end)
+        tracker = HydrationTracker(goalML: goal, activeStartHour: start, activeEndHour: end,
+                                   now: time.now())
+        resumeDay()
         tracker.restore(consumedML: defaults.integer(forKey: Keys.consumedML),
-                        dayKey: defaults.string(forKey: Keys.consumedDay) ?? "")
+                        dayKey: defaults.string(forKey: Keys.consumedDay) ?? "",
+                        now: time.now())
 
         refresh()
 
         // One minute is plenty to catch midnight and keep the pacing deficit
         // current; anything finer would just wake the CPU for nothing.
-        tick = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        tick = time.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.refresh()
         }
 
@@ -141,20 +164,11 @@ final class AppState: ObservableObject {
         eyeBreak.onDue = { [weak self] in self?.breakFellDue() }
         eyeBreak.start()
 
-        // Timers stand still while the Mac sleeps, so a nudge that fell due with
-        // the lid shut would come up to an hour late. However many were missed,
-        // one is enough, and not the moment the lid opens.
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            let remaining = self.nextNudge.timeIntervalSince(Date()) / 60
-            // Never further off than usual, even if the clock was set back meanwhile.
-            self.scheduleNextNudge(afterMinutes: min(max(remaining, self.eyeBreak.deferMinutes),
-                                                     self.nudgeIntervalMinutes))
-        }
+        ) { [weak self] _ in self?.macDidWake() }
     }
 
     deinit {
@@ -165,6 +179,30 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func macDidWake() {
+        // Whatever was on screen when the lid closed is hours old by now. It was
+        // neither answered nor ignored, so nothing goes on record.
+        dim.cancel()
+        if overlay.isVisible {
+            overlay.dismiss()
+            // The glass he was asking about is still due.
+            if askingAboutWater { nextNudge = time.now() }
+        }
+        breakRetried = false
+        refresh()
+
+        // Timers stand still while the Mac sleeps, so a nudge that fell due with
+        // the lid shut would come up to an hour late. However many were missed,
+        // one is enough, and not the moment the lid opens. A grace already
+        // running carries on: started over at every wake, it would never end on
+        // a Mac that keeps dozing off.
+        guard !nudgeIsInGrace else { return }
+        let remaining = nextNudge.timeIntervalSince(time.now()) / 60
+        // Never further off than usual, even if the clock was set back meanwhile.
+        scheduleNextNudge(afterMinutes: min(max(remaining, eyeBreak.deferMinutes), nudgeIntervalMinutes))
+        nudgeIsInGrace = remaining < eyeBreak.deferMinutes
+    }
+
     // MARK: Nudging
 
     /// Walk MiniMe in with whatever the day currently deserves.
@@ -173,8 +211,9 @@ final class AppState: ObservableObject {
         // left to the buttons, so a nudge that another prompt talked over was
         // never answered, and was the last of the day.
         scheduleNextNudge(afterMinutes: nudgeIntervalMinutes)
+        askingAboutWater = true
 
-        let beat = Persona.hydrationBeat(goalReached: goalReached, deficitML: deficitML)
+        let beat = Persona.hydrationBeat(goalReached: goalReached, deficitML: deficitML, now: time.now())
         let line = Persona.line(beat, deficitML: deficitML)
 
         var actions = [drankWater(then: nil)]
@@ -197,28 +236,37 @@ final class AppState: ObservableObject {
     private func drankWater(then next: (() -> Void)?) -> CharacterAction {
         CharacterAction("Drank water!", isPrimary: true) { [weak self] in
             guard let self else { return }
-            self.logWater()
+            self.recordGlass(self.logAmountML)
             self.scheduleNextNudge(afterMinutes: self.nudgeIntervalMinutes)
             // Crossing the goal earns a victory lap; an ordinary glass just
             // gets an acknowledgement and he sees himself out.
             if self.goalReached {
                 self.overlay.celebrate(message: Persona.line(.goalHit), duration: 3.5, then: next)
             } else {
-                self.overlay.celebrate(message: "Logged. \(self.litresRemainingLine)", duration: 2.2, then: next)
+                self.overlay.celebrate(message: "Logged. \(Persona.pace(deficitML: self.deficitML))",
+                                       duration: 2.2, then: next)
             }
         }
     }
 
     // MARK: Eye breaks
 
-    var timeUntilNextBreak: TimeInterval? { eyeBreak.timeUntilNext }
+    /// For the panel: zero from the moment a break is due until it's settled, and
+    /// nil when none is coming, which is any that would fall outside active hours.
+    var timeUntilNextBreak: TimeInterval? {
+        guard isWithinActiveHours, let wait = eyeBreak.timeUntilNext else { return nil }
+        if eyeBreak.isOverdue { return 0 }
+        return tracker.isWithinActiveHours(time.now().addingTimeInterval(wait)) ? wait : nil
+    }
 
     private func breakFellDue() {
         // Never talk over himself: whatever he's in the middle of, let him finish.
         guard !overlay.isVisible else {
-            eyeBreak.scheduleNext(afterMinutes: 1)
+            eyeBreak.postpone(minutes: 1)
             return
         }
+        // After a whole hour it's a new break, not the last one's second chance.
+        if eyeBreak.intervalIsUp { breakRetried = false }
         presentEyeBreak()
     }
 
@@ -227,17 +275,17 @@ final class AppState: ObservableObject {
     ///
     /// `mentioningWater` is off when he has only just thanked you for a glass.
     func presentEyeBreak(mentioningWater: Bool = true) {
-        // Asked, so no longer due. Left due, it was asked again every 30 seconds
-        // and a prompt nobody answered never left. The answer sets the real time;
-        // this one only counts if another prompt takes this one's place.
-        eyeBreak.scheduleNext(afterMinutes: eyeBreak.deferMinutes)
+        // Left due, it was asked again every 30 seconds and a prompt nobody
+        // answered never left. The answer sets the real time; this one only
+        // counts if another prompt takes this one's place.
+        eyeBreak.postpone()
 
         // When a hydration nudge and a break coincide, fold them into one
         // interruption rather than two.
         let sharesWithNudge = isWithinActiveHours && !goalReached
-            && nextNudge.timeIntervalSince(Date()) <= foldMinutes * 60
+            && nextNudge.timeIntervalSince(time.now()) <= foldMinutes * 60
 
-        var line = Persona.line(.breakEntrance)
+        var line = Persona.breakQuestion(afterWholeInterval: eyeBreak.intervalIsUp)
         if mentioningWater, !goalReached, deficitML > 50, isWithinActiveHours {
             line += " And you're \(deficitML) ml behind."
         } else if sharesWithNudge {
@@ -254,23 +302,27 @@ final class AppState: ObservableObject {
             // A glass answers half the question, so he goes on to the other half.
             actions.insert(drankWater { [weak self] in self?.presentEyeBreak(mentioningWater: false) }, at: 1)
         }
+        askingAboutWater = sharesWithNudge
 
         overlay.present(message: line, actions: actions, timeout: 30) { [weak self] in
-            self?.eyeBreakIgnored()
+            self?.breakSkipped()
         }
     }
 
     private func startEyeBreak() {
         overlay.dismiss()
-        breakRetried = false
         consecutiveSnoozes = 0
-        dim.begin(seconds: breakSeconds, message: Persona.line(.breakEntrance)) { [weak self] taken in
+        dim.begin(seconds: breakSeconds, message: Persona.line(.breakUnderway)) { [weak self] taken in
             guard let self else { return }
-            self.history.recordBreak(taken: taken, goalML: self.dailyGoalML)
-            self.eyeBreak.scheduleNext(afterMinutes: taken ? self.eyeBreakIntervalMinutes : 10)
-            if taken {
-                self.overlay.present(message: Persona.line(.breakComplete), actions: [], timeout: 3.5)
+            guard taken else {
+                self.breakSkipped()
+                return
             }
+            self.history.recordBreak(taken: true, goalML: self.dailyGoalML)
+            self.breakRetried = false
+            self.eyeBreak.scheduleNext(afterMinutes: self.eyeBreakIntervalMinutes)
+            self.overlay.present(message: Persona.line(.breakComplete), actions: [],
+                                 timeout: 3.5, onTimeout: nil)
         }
     }
 
@@ -291,21 +343,17 @@ final class AppState: ObservableObject {
     /// How long until he asks about a break, if that is within the next few
     /// minutes. A break that would fall outside active hours isn't coming.
     private var breakComingUp: TimeInterval? {
-        guard let wait = timeUntilNextBreak, wait <= foldMinutes * 60,
-              tracker.isWithinActiveHours(Date().addingTimeInterval(wait)) else { return nil }
+        guard let wait = eyeBreak.timeUntilNext, wait <= foldMinutes * 60,
+              tracker.isWithinActiveHours(time.now().addingTimeInterval(wait)) else { return nil }
         return wait
     }
 
-    private func eyeBreakIgnored() {
+    /// Not answered, or cut short with Esc: it comes to the same thing.
+    private func breakSkipped() {
         history.recordBreak(taken: false, goalML: dailyGoalML)
         eyeBreak.scheduleNext(afterMinutes: breakRetried ? eyeBreakIntervalMinutes : 10)
         breakRetried.toggle()
         consecutiveSnoozes = 0
-    }
-
-    private var litresRemainingLine: String {
-        let remaining = max(0, dailyGoalML - consumedML)
-        return remaining == 0 ? "That's the lot." : String(format: "%.1f L to go.", Double(remaining) / 1000)
     }
 
     private func snooze(minutes: Double) {
@@ -315,9 +363,11 @@ final class AppState: ObservableObject {
     }
 
     private func scheduleNextNudge(afterMinutes minutes: Double) {
-        nextNudge = Date().addingTimeInterval(minutes * 60)
+        nextNudge = time.now().addingTimeInterval(minutes * 60)
+        nudgeIsInGrace = false
+        askingAboutWater = false
         nudgeTimer?.invalidate()
-        nudgeTimer = Timer.scheduledTimer(withTimeInterval: minutes * 60, repeats: false) { [weak self] _ in
+        nudgeTimer = time.scheduledTimer(withTimeInterval: minutes * 60, repeats: false) { [weak self] _ in
             self?.fireNudgeIfAppropriate()
         }
     }
@@ -346,8 +396,21 @@ final class AppState: ObservableObject {
 
     // MARK: Intake
 
+    /// The panel's button. MiniMe has no part in it, unless it wins the day.
     func logWater(_ ml: Int? = nil) {
-        let amount = ml ?? logAmountML
+        let hadReached = goalReached
+        recordGlass(ml ?? logAmountML)
+        // Not in the middle of a call, though. The panel shows it as well.
+        guard goalReached, !hadReached, !eyeBreak.isOnCall else { return }
+        // Someone he was asking about a break gets the question back afterwards.
+        var next: (() -> Void)?
+        if overlay.isVisible, eyeBreak.isOverdue {
+            next = { [weak self] in self?.presentEyeBreak(mentioningWater: false) }
+        }
+        overlay.celebrate(message: Persona.line(.goalHit), duration: 3.5, then: next)
+    }
+
+    private func recordGlass(_ amount: Int) {
         rolloverIfNeeded()
         consecutiveSnoozes = 0
         tracker.log(amount)
@@ -368,21 +431,30 @@ final class AppState: ObservableObject {
         refresh()
     }
 
-    var isWithinActiveHours: Bool { tracker.isWithinActiveHours(Date()) }
+    var isWithinActiveHours: Bool { tracker.isWithinActiveHours(time.now()) }
 
     // MARK: Derived
 
     private func rolloverIfNeeded() {
-        guard let finished = tracker.rolloverIfNeeded() else { return }
+        guard let finished = tracker.rolloverIfNeeded(now: time.now()) else { return }
         consecutiveSnoozes = 0
+        breakRetried = false
         // Freeze the finished day at its true total before the counter resets.
         history.setWater(finished.totalML, goalML: dailyGoalML, dayKey: finished.day)
+        resumeDay()
+    }
+
+    /// Carries on from what the history has for the day the tracker is on. For a
+    /// new day that's nothing, but a flight west, or a clock put right, leads
+    /// back into one already begun.
+    private func resumeDay() {
+        tracker.restore(consumedML: history.waterML(on: tracker.dayKey), dayKey: tracker.dayKey, now: time.now())
     }
 
     private func refresh() {
         rolloverIfNeeded()
         consumedML  = tracker.consumedML
-        deficitML   = tracker.deficitML(at: Date())
+        deficitML   = tracker.deficitML(at: time.now())
         goalReached = tracker.goalReached
         streak      = history.currentStreak()
 
