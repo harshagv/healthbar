@@ -1,6 +1,6 @@
 cask "minime" do
-  version "0.1.2"
-  sha256 "9f05395528bd708cbf30a781c11a99d7a1fb735c60b8484932029d929b47422f"   # auto-set by scripts/update-cask.sh MiniMe
+  version "0.1.3"
+  sha256 "ad06e967bb8dfc1eb560677143a5f34dc1d78486e73981cf6c30f5ac6455553d"   # auto-set by scripts/update-cask.sh MiniMe
 
   # MiniMe's own releases are tagged minime-v<version>; a bare v<version> tag
   # releases every app together, MiniMe included. update-cask.sh puts the one that
