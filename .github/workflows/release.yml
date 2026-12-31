@@ -176,7 +176,7 @@ jobs:
     # An extension tag resolves to an empty app list. A zero-combination matrix
     # is skipped anyway, but saying so explicitly keeps the reason visible.
     if: needs.plan.outputs.apps != '[]'
-    runs-on: macos-14   # Apple Silicon, macOS 14 — matches the apps' min OS
+    runs-on: macos-15   # Apple Silicon. The apps' min OS comes from Package.swift, not from here
     strategy:
       fail-fast: false
       # One app at a time when publishing: matrix jobs would otherwise race to
