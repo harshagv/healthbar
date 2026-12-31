@@ -1,6 +1,6 @@
 cask "minime" do
-  version "0.1.1"
-  sha256 "e6d79ee7de7769378e9f0ab48fe4ee0058c7d41f13c31e8f0176662bd0f194c0"   # auto-set by scripts/update-cask.sh MiniMe
+  version "0.1.2"
+  sha256 "9f05395528bd708cbf30a781c11a99d7a1fb735c60b8484932029d929b47422f"   # auto-set by scripts/update-cask.sh MiniMe
 
   # MiniMe releases are tagged <app>-v<version>, not v<version> — a bare v* tag
   # is routed to Upright alone for backwards compatibility with the old
