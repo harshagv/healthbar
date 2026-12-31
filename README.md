@@ -35,11 +35,11 @@ cd healthbar && make run
 
 ## First run
 
-1. Connect your AirPods (Pro, 3rd gen, Max, or Beats Fit Pro).
-2. Click the menu-bar icon → **Start monitoring**, then allow the Motion and
-   Notification prompts.
-3. Sit up straight, then click **Calibrate**.
-4. Slouch and you'll get a nudge.
+1. Open Upright and allow notifications when macOS asks.
+2. Connect your AirPods (Pro, 3rd gen, Max, or Beats Fit Pro).
+3. Click the menu-bar icon → **Start monitoring**, then allow the Motion prompt.
+4. Sit up straight, then click **Calibrate**.
+5. Slouch and you'll get a nudge.
 
 ## Features
 
@@ -67,23 +67,25 @@ cd healthbar && make run
 Modern AirPods expose a 9-axis IMU through `CMHeadphoneMotionManager` — the data
 behind Spatial Audio head tracking. Upright streams your head pitch, captures
 an upright posture baseline when you calibrate, filters the signal, and flags a slouch
-when your head stays dropped past your threshold for a few seconds. There's no
-API to buzz AirPods, so the nudge is an in-ear sound/voice cue.
+when your head stays dropped past your threshold for a few seconds. Sit back up and
+there is no nudge. Take the AirPods out and it starts afresh when they are back,
+from the same baseline. There's no API to buzz AirPods, so the nudge is an in-ear
+sound/voice cue.
 
 ## Compatibility
 
-macOS 14+. AirPods Pro (1st/2nd gen), AirPods (3rd gen), AirPods Max, or
-Beats Fit Pro.
+macOS 14+ on Apple Silicon. AirPods Pro (1st/2nd gen), AirPods (3rd gen),
+AirPods Max, or Beats Fit Pro.
 
 ## Releasing & publishing to Homebrew
 
-Upright is distributed as a **Homebrew Cask** — a prebuilt `.app` that a GitHub
+Upright and MiniMe are distributed as **Homebrew Casks** — prebuilt apps that a GitHub
 Actions workflow compiles and attaches to each release, so end users never need
 Xcode or the Command Line Tools. Two GitHub repos are involved:
 
 - **`harshagv/healthbar`** — this repo (app source, the release workflow at
-  [`.github/workflows/release.yml`](.github/workflows/release.yml), and a
-  reference copy of the cask in [`Casks/upright.rb`](Casks/upright.rb)).
+  [`.github/workflows/release.yml`](.github/workflows/release.yml), and
+  reference copies of the casks in [`Casks/`](Casks)).
   Pushing a `v*` tag builds **every app under `apps/`** and attaches a
   `<App>.zip` and a `<App>.dmg` for each to the one release, so
   [the releases page](https://github.com/harshagv/healthbar/releases) carries
@@ -96,89 +98,79 @@ Xcode or the Command Line Tools. Two GitHub repos are involved:
 
 ### One-time tap setup
 
-Create the tap repo and seed it with the cask:
+Create the tap repo and seed it with the casks:
 
 ```bash
 gh repo create harshagv/homebrew-tap --public -d "Homebrew tap for Upright" --clone
 cd homebrew-tap
 mkdir -p Casks
-cp ~/Documents/upright/Casks/upright.rb Casks/upright.rb
-git add Casks/upright.rb && git commit -m "Add upright cask" && git push -u origin main
+cp ~/Documents/healthbar/Casks/*.rb Casks/
+git add Casks && git commit -m "Add casks" && git push -u origin main
 ```
 
 ### Cutting a release
 
-1. Bump the version in `apps/Upright/Resources/Info.plist` (`CFBundleShortVersionString` and
-   `CFBundleVersion`), then commit and push `main`.
-2. Tag and push — this fires the **Release** workflow, which builds
-   `Upright.app`, zips it to `Upright.zip`, and **creates the GitHub release**
-   with that asset attached (no separate `gh release create` needed):
+1. Put `[release]` in the message of the last commit you push to `main`:
 
    ```bash
-   git tag v0.1.1 && git push origin v0.1.1
+   git commit -m "Keep the nudge quiet after sitting up [release]"   # or [release:minor], [release:major]
+   git push
    ```
 
-   Add release notes afterward with `gh release edit v0.1.1 --notes "…"`.
+   The **Build & Release** workflow raises each app's version from its latest
+   release, builds it, tags it, **creates the GitHub release** with the zip and dmg
+   attached, and commits the new versions to `Info.plist`. There is nothing to bump
+   by hand.
 
-3. Wait for the **Release** workflow to finish uploading `Upright.zip`, then sync
-   the cask. The helper script reads the version from `Info.plist`, downloads the
-   release asset, computes its `sha256`, rewrites `Casks/upright.rb`, commits
-   here, and pushes the tap — all in one command:
+   For one app, or without a commit: **Actions → Build & Release → Run workflow**
+   from `main`, with *publish* ticked. To pick the version yourself, push a tag:
+   `v0.2.0` releases every app as 0.2.0, `minime-v0.2.0` only MiniMe.
+
+2. Wait for the workflow to finish, then sync the casks. The helper script finds the
+   newest published version, downloads its zip, computes the `sha256`, rewrites the
+   cask, commits it here and in the tap, and pushes both:
 
    ```bash
-   chmod +x scripts/update-cask.sh                          # first time only
-   TAP_DIR=~/Documents/homebrew-tap scripts/update-cask.sh
+   TAP_DIR=~/Documents/homebrew-tap scripts/update-cask.sh           # Upright
+   TAP_DIR=~/Documents/homebrew-tap scripts/update-cask.sh MiniMe
    ```
 
-   (Run it without `TAP_DIR` to update only the local cask. Pass an explicit
-   version as `scripts/update-cask.sh 0.1.1` to override `Info.plist`.)
+   (Run it without `TAP_DIR` to update only the local cask. To pin a version other
+   than the newest: `scripts/update-cask.sh Upright 0.1.1`.)
 
-4. Install or upgrade:
+3. Check what people will get. The first command downloads the zip and compares its
+   checksum without installing anything:
 
    ```bash
-   brew install --cask harshagv/tap/upright      # first install
-   brew upgrade --cask harshagv/tap/upright      # later releases
+   brew update && brew fetch --cask harshagv/tap/upright
+   brew audit --cask harshagv/tap/upright
+   brew upgrade --cask harshagv/tap/upright      # or: brew install --cask …
    ```
 
-### Cleaning up a mistaken or duplicate release
+### Fixing a bad release
 
-If you've published a tag/release you want to redo (e.g. a stray `v0.1.2`),
-delete it everywhere, then re-cut the version you want so the workflow rebuilds
-the app from the current source:
+Release the next version. Don't delete a version and cut it again: the cask pins the
+checksum of that very zip, no two builds give the same one, and people who have the
+bad build would never be offered the good one. The workflow refuses to replace a zip
+that is already published.
+
+To take a bad release down until the next one is ready, delete it but leave its tag,
+so that the number is not used again. Then point the cask back at the newest release
+that is left:
 
 ```bash
-# 1) remove the unwanted tag + its GitHub release (and uploaded assets)
-git push origin :refs/tags/v0.1.2     # delete the remote tag
-git tag -d v0.1.2                      # delete the local tag
-gh release delete v0.1.2 --yes        # delete the GitHub release
-
-# 2) re-cut the canonical version — pushing the tag rebuilds Upright.zip AND
-#    recreates the release via the workflow (no gh release create needed)
-git tag -d v0.1.1 2>/dev/null; git push origin :refs/tags/v0.1.1 2>/dev/null
-gh release delete v0.1.1 --yes 2>/dev/null
-git tag v0.1.1 && git push origin v0.1.1
+gh release delete v0.1.2 --yes
+TAP_DIR=~/Documents/homebrew-tap scripts/update-cask.sh
 ```
 
-Re-tagging triggers the **Release** workflow; when it finishes, sync the cask
-with the helper script, then refresh your install. You can't `brew untap` a tap
-that has an installed cask, so refresh in place instead:
-
-```bash
-TAP_DIR=~/Documents/homebrew-tap scripts/update-cask.sh   # recompute sha + push tap
-brew update                                                # pull the tap's new cask
-brew reinstall --cask harshagv/tap/upright                # force a clean reinstall
-```
-
-To validate the cask before publishing, run `brew audit --cask Casks/upright.rb`
-and `brew install --cask Casks/upright.rb` from this repo once a release exists.
+If it was a `v*` release of every app, update each cask, and release the next version
+with a `v*` tag as well. Nothing else says that MiniMe had got that far, so
+`[release]` would take it back to a lower number.
 
 > The build is **ad-hoc signed** (no Apple Developer ID), so on first launch
 > macOS Gatekeeper may warn the app is unverified. The cask's caveats show the
 > one-time `xattr -dr com.apple.quarantine` fix. For a warning-free install,
 > sign with a Developer ID and notarize in the workflow.
-
-> Keep `Info.plist`'s version and the git tag in sync — the tag names the
-> release the cask downloads, and the plist drives the version shown in-app.
 
 ## Contributing
 

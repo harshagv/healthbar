@@ -67,7 +67,7 @@ ICON="$APP_DIR/Resources/AppIcon.icns"
 if [[ -f "$ICON" ]]; then
     cp "$ICON" "$CONTENTS/Resources/AppIcon.icns"
 else
-    echo "  (no AppIcon.icns for $APP_NAME — generate it with: swift scripts/make_icon.swift)"
+    echo "  (no apps/$APP_NAME/Resources/AppIcon.icns — $APP_NAME gets the generic icon)"
 fi
 
 # SwiftPM emits declared target resources as a sibling .bundle named

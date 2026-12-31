@@ -2,8 +2,7 @@ cask "upright" do
   version "0.1.2"
   sha256 "98a4a01567bf65dc561c6463918cb06284aff2c68f9eae21eea44f4ff5bde23e"   # auto-set by scripts/update-cask.sh
 
-  url "https://github.com/harshagv/healthbar/releases/download/v#{version}/Upright.zip",
-      verified: "github.com/harshagv/healthbar/"
+  url "https://github.com/harshagv/healthbar/releases/download/v#{version}/Upright.zip"
   name "Upright"
   desc "Menu-bar app that nudges you to sit up straight using AirPods motion sensors"
   homepage "https://github.com/harshagv/healthbar"
@@ -12,6 +11,8 @@ cask "upright" do
   depends_on macos: :sonoma   # macOS 14+ (symbol form means "this version or newer")
 
   app "Upright.app"
+
+  uninstall quit: "com.upright.app"
 
   caveats <<~EOS
     Upright is a menu-bar agent (no Dock icon) and is ad-hoc signed (no Apple

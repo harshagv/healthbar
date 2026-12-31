@@ -6,7 +6,7 @@ build tooling, scripts and CI at the root are generic over the app name.
 - **Upright** — reads AirPods head-motion sensors (Apple Core Motion) to detect
   forward-head/slouching posture and nudges the user to sit up straight.
 - **MiniMe** — hydration tracking and 60-minute eye breaks, fronted by a
-  pixel-art character. Personal use; not distributed.
+  pixel-art character.
 
 It also holds browser extensions under `extensions/`, which share nothing with
 the Swift apps but the repo and the release conventions:
@@ -23,11 +23,15 @@ apps/<Name>/Sources/              Swift sources (+ SwiftPM resources)
 apps/<Name>/Resources/            Info.plist (required), AppIcon.icns (optional)
 apps/<Name>/<Name>.entitlements   optional, Developer ID builds only
 apps/<Name>/Art/                  master art that is processed, not shipped
+apps/<Name>/Tests/                Swift Testing suite
 
 extensions/<name>/manifest.json   browser extension root (MV3)
 extensions/<name>/src/            extension sources
 extensions/<name>/src/vendor/     fetched runtime/models, never committed
 extensions/<name>/scripts/        fetch-vendor.sh and friends
+extensions/<name>/test/           unit/ and e2e/, never packaged
+
+scripts/tests/                    tests for CI, packaging and the casks
 ```
 
 Adding an app = a directory in that shape + a target and product in
@@ -42,12 +46,12 @@ change.
 - `./build.sh [release|debug] [AppName]` — build + assemble + ad-hoc sign
 - `make install` / `make uninstall` — copy to / remove from `/Applications`
 - `make clean` — remove `.build` (shared by all apps)
-- `swift scripts/make_icon.swift` — regenerate `apps/Upright/Resources/AppIcon.icns`
+- `make test` — every test suite; `scripts/test.sh swift|js|tooling|e2e` runs one
 - `swift scripts/make_cheer_sprite.swift "$PWD" [scale]` — rebuild the full-body
   `cheer_*` frames by compositing `wave` onto `idle`'s legs. Run it *after*
   `slice_sprites.swift`; it consumes that script's output, not the sheet.
 - `extensions/snap-vanish/scripts/fetch-vendor.sh` — download MediaPipe
-  (~26MB) into `extensions/snap-vanish/src/vendor/`. Required before loading
+  (~18MB) into `extensions/snap-vanish/src/vendor/`. Required before loading
   the extension unpacked; CI runs it before zipping, with the result cached.
 - `swift scripts/slice_sprites.swift "$PWD" [sourceFile]` — regenerate MiniMe's
   sprite frames (defaults to `source_adobe.png`; keys off alpha when the sheet
@@ -66,13 +70,16 @@ testing needs AirPods Pro/3/Max or Beats Fit Pro.
   `AppState.$menuBarSymbolName` (changes only) and sets `AppState.popoverIsOpen`
   so the UI does no work while the panel is closed.
 - `AppState.swift` — `ObservableObject` view-model. Wires motion → analyzer →
-  alerts; owns settings (UserDefaults), session stats, and history flushing.
+  alerts; owns settings (UserDefaults), session stats, and history flushing,
+  including the split at midnight. Bridges gaps of 2 to 10 s in the readings;
+  after 10 s the signal counts as lost.
   Per-sample UI publishing (live pitch, chart) is gated on `popoverIsOpen`;
   session counters are plain (non-`@Published`) to avoid idle churn.
 - `HeadphoneMotionService.swift` — `CMHeadphoneMotionManager` wrapper. Streams
   pitch (degrees) via an `onMotion` callback (roll/yaw no longer computed);
   only connection/availability/error are `@Published`. Reports connection
-  through the delegate.
+  through the delegate, and the end of the readings (AirPods gone, or stopped)
+  via `onSignalLost`.
 - `UprightAnalyzer.swift` — baseline calibration, low-pass filter, threshold +
   hold + hysteresis → `UprightState` (`.unknown` / `.good` / `.bad`).
 - `AudioDeviceMonitor.swift` — CoreAudio default-output-device watcher; reports
@@ -86,7 +93,7 @@ testing needs AirPods Pro/3/Max or Beats Fit Pro.
 
 Other: `apps/Upright/Resources/Info.plist` (bundle id `com.upright.app`,
 `LSUIElement`, `NSMotionUsageDescription`, version),
-`apps/Upright/Resources/AppIcon.icns` (generated),
+`apps/Upright/Resources/AppIcon.icns`,
 `apps/Upright/Upright.entitlements` (headphone-motion — Developer ID builds
 ONLY, never ad-hoc), `build.sh` / `Makefile` (bundle assembly + signing).
 
@@ -119,8 +126,16 @@ deferral asks whether the camera is busy — MiniMe never captures video.
    (the `invert` setting flips the sign).
 4. `drop >= threshold` sustained for `holdSeconds` → `.bad`; under threshold for
    `recoverSeconds` → `.good` (hysteresis).
-5. `.bad` triggers `AlertManager` (respecting cooldown). Sessions are logged to
-   `HistoryStore` on stop / recalibrate / quit (≥ 5s sessions only).
+5. `.bad` triggers `AlertManager` (respecting cooldown) while the head is still
+   down: `.bad` outlasts the slouch by `recoverSeconds`, and nobody wants a nudge
+   after sitting up.
+6. Time nobody measured never counts as slouching. A gap of 2 to 10 s in the
+   readings adds nothing to the hold, but doesn't end a slouch either. After 10 s, a
+   disconnect or Stop, detection starts afresh from the same baseline. A panel
+   opened 2 s or more after the last reading says "Waiting for AirPods…".
+7. Sessions are logged to `HistoryStore` on stop / recalibrate / quit, and when a
+   day ends: one that runs past midnight is split per calendar day. Sessions under
+   5 s in all are dropped.
 
 ## Conventions
 
@@ -140,8 +155,6 @@ deferral asks whether the camera is busy — MiniMe never captures video.
   them when a real `SIGN_IDENTITY` (Developer ID) is set.
 - **Must run as a signed `.app` bundle** — Core Motion and
   `UNUserNotificationCenter` need a bundle id; a bare binary won't get permissions.
-- **Launch from a non-hidden path** — LaunchServices refuses to `open` apps from
-  `.build/`; that's why `make install` copies to `/Applications`.
 - **Homebrew source build** uses `swift build --disable-sandbox` (SwiftPM's
   nested sandbox fails inside Homebrew's sandbox). Keep that flag in `build.sh`.
 - **No AirPods haptics API** — nudges are sound/voice/notification only.
@@ -164,37 +177,41 @@ deferral asks whether the camera is busy — MiniMe never captures video.
 
 ## Distribution
 
-- Main repo: `harshagv/healthbar` (MIT). **Currently private** — the Homebrew
-  cask and any release download only work for others once it is public.
+- Main repo: `harshagv/healthbar` (MIT, public).
 - `.github/workflows/release.yml` discovers apps from `apps/`, builds each on a
-  macOS runner via a matrix, and attaches two assets per app to the GitHub
-  Release on tag pushes:
+  macOS runner via a matrix, and attaches these per app to the GitHub Release
+  when it publishes:
   - `<App>.zip` — stable filename; this is what the cask downloads
   - `<App>.dmg` — drag-to-Applications installer built with `hdiutil`
+  - `INSTALL-<App>.txt` — install notes and checksums
 - Tag routing:
   - `v1.2.3` → **every app**, published together on one release
   - `minime-v0.1.0` / `<app>-v*` → that app alone
   - `snap-vanish-v0.1.0` / `<ext>-v*` → that **extension**, via
     `.github/workflows/extensions.yml`; `release.yml` recognises the prefix as
     a directory under `extensions/` and bows out with a notice instead of
-    failing. A prefix matching neither still errors, so typos stay loud.
-  - branch push, PR or manual run → every app and every extension, build only
+    failing. A prefix matching neither still errors, so typos stay loud. The
+    version must be the one in the extension's `manifest.json`: bump that first.
+  - an app's version must be plain `1.2.3`; a suffix such as `-rc1` is refused
+  - branch push, PR or manual run → every app and every extension, build only,
+    unless the push or the run asks for a release (below)
 - Matrix jobs append to the same release, which is what lets one `v*` tag put
   every app's bundles on a single release page.
 - Both apps have a Homebrew cask (`Casks/upright.rb`, `Casks/minime.rb`). The
   cask token is the app name lowercased and is independent of the repo name.
-- `scripts/update-cask.sh [App] [version]` fills in `version` + `sha256` from a
-  published release, so checksums are never hand-copied. It derives the tag the
-  same way CI does: `v<version>` for Upright, `<app>-v<version>` for everything
-  else.
-- Homebrew tap: shared repo `harshagv/homebrew-tap` → `Casks/upright.rb`
-  (a reference copy lives at `Casks/upright.rb` here). End users need no Xcode.
+- `scripts/update-cask.sh [App] [version]` fills in `version`, `sha256` and the
+  tag in the URL from a published release, so none of them is hand-copied. It
+  looks for the newest release that carries `<App>.zip`, because after a `v1.2.3`
+  tag MiniMe's is on `v1.2.3` too, not on `minime-v1.2.3`.
+- Homebrew tap: shared repo `harshagv/homebrew-tap` → `Casks/<app>.rb`
+  (reference copies live in `Casks/` here). End users need no Xcode.
 - Install: `brew install --cask harshagv/tap/upright`
 
 ### Cutting a release
 
-Normally: put `[release]` in the commit message and push to `main`. CI computes
-the next version, builds, tags and publishes. Nothing to bump by hand.
+Normally: put `[release]` in the message of the last commit you push to `main`
+(CI reads only that one). CI computes the next version, builds, tags and
+publishes. Nothing to bump by hand.
 
 ```bash
 git commit -m "feat: eye-break overlay [release]"   # patch bump
@@ -204,25 +221,31 @@ git commit -m "feat!: new storage format [release:major]"
 
 Also available: **Actions → Build & Release → Run workflow** with
 `publish=true`, a bump level, and an app name (or `all`) — the same thing
-without a commit. Hand-pushed `vX.Y.Z` / `<app>-vX.Y.Z` tags still work and
-release at exactly that version.
+without a commit. Run it from `main`; from a tag it only builds. Hand-pushed
+`vX.Y.Z` / `<app>-vX.Y.Z` tags still work and release at exactly that version.
 
 **Versions come from git tags, not Info.plist.** The latest tag matching the
-app's scheme is incremented, stamped into Info.plist at build time so the
-bundle agrees with its tag, then committed back to `main` by the
-`record-versions` job (`[skip ci]`, so it doesn't loop). An app with no tag yet
-releases at whatever its plist already says, rather than inventing a version
-ahead of it. `CFBundleVersion` is set to the workflow run number.
+app's scheme — or release carrying its zip, whichever is higher — is incremented,
+stamped into Info.plist at build time so the bundle agrees with its tag, then
+committed back to `main` by the `record-versions` job (`[skip ci]`, so it doesn't
+loop). An app with neither yet releases at whatever its plist already says, rather
+than inventing a version ahead of it. `CFBundleVersion` is set to the workflow run number.
+
+**A published version is never replaced.** The cask pins the checksum of that very
+zip and no two builds give the same one, so CI refuses a tag whose release already
+has the app, and running a finished release again publishes nothing. To fix a bad
+release, release the next version.
 
 Careless trigger: `[release]` matches **anywhere** in the message, so a commit
 that merely mentions it in prose will publish.
 
 Afterwards, sync the cask: `TAP_DIR=~/Documents/homebrew-tap scripts/update-cask.sh [App]`
-reads the version from Info.plist (now current) and fills in the `sha256`.
+finds the newest published version, fills in the cask, and pushes it here and to
+the tap. It pulls both first, because CI has just committed to `main`.
 
 Note: builds are ad-hoc signed (no Developer ID); Gatekeeper reports downloads
 as "damaged" until quarantine is cleared. The release body, the bundled
-`INSTALL.txt` and the cask caveats all give the `xattr -dr com.apple.quarantine`
+`INSTALL-<App>.txt` and the cask caveats all give the `xattr -dr com.apple.quarantine`
 fix.
 
 **Artifacts are not a distribution channel.** GitHub Actions artifacts return
@@ -231,6 +254,17 @@ Only release assets are publicly downloadable.
 
 ## Testing
 
-No XCTest suite yet. Verify by: a clean build, a launch smoke test (`open` the
-app → `pgrep -x Upright` → quit), and — with hardware — Start → Calibrate →
-slouch → confirm the nudge fires and stats/history update.
+`make test` runs everything; `scripts/test.sh <suite>` runs one:
+
+- `swift` — both apps, with Swift Testing. Command Line Tools are enough (they have
+  no XCTest). `SWIFT_SCRATCH=<dir>` builds outside `.build`, so two runs can go at once.
+- `js` — Snap Vanish's units, in Node
+- `tooling` — the workflows' own shell steps, `build.sh`, the casks and their scripts,
+  with GitHub, `codesign` and the compiler replaced by stand-ins
+- `e2e` — Snap Vanish in the installed Chrome, headless and with a throwaway profile.
+  Needs `fetch-vendor.sh` to have run; `CHROME_PATH` names another Chrome.
+
+They need Node 22+ besides the build tools. CI doesn't run them. No suite launches
+the apps or touches a real sensor, so also: a launch smoke test (`open` the app →
+`pgrep -x Upright` → quit), and — with hardware — Start → Calibrate → slouch →
+confirm the nudge fires and stats/history update.

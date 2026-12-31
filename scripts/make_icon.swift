@@ -1,6 +1,7 @@
 #!/usr/bin/env swift
-// Generates apps/Upright/Resources/AppIcon.icns — a green→teal squircle with a
-// white "figure.stand" SF Symbol (matching the good-upright menu-bar glyph).
+// Draws Upright's FIRST icon: a green→teal squircle with a white "figure.stand"
+// SF Symbol. Careful: it overwrites apps/Upright/Resources/AppIcon.icns, which
+// holds newer artwork by now (the picture in docs/icon.png).
 // Run from the project root:  swift scripts/make_icon.swift
 import AppKit
 import Foundation

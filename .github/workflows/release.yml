@@ -7,7 +7,8 @@ name: Build & Release
 # and a Package.swift target — not a change to this file.
 #
 # HOW A RELEASE IS TRIGGERED
-#   [release]        in a commit message on main → patch bump, every app
+#   [release]        in the message of the last commit pushed to main
+#                                                → patch bump, every app
 #   [release:minor]  likewise, minor bump
 #   [release:major]  likewise, major bump
 #   workflow_dispatch with publish=true          → chosen bump, chosen app
@@ -15,19 +16,27 @@ name: Build & Release
 #   minime-v0.1.0 tag pushed by hand             → that app at that exact version
 #   anything else (plain push, PR)               → build + artifacts only
 #
+# A manual run started from a tag is still a manual run: it builds, and refuses
+# to publish.
+#
 # VERSIONING
 # The latest git tag is the source of truth for what was last released, not
 # Info.plist — a tag cannot drift from the release it names. The next version is
 # that tag incremented, stamped into Info.plist at build time so the shipped
 # bundle agrees with its tag, then committed back to main so the repo agrees
 # too. Each app is versioned and tagged independently:
-#   Upright → v<version>            (the Homebrew cask's URL depends on this)
+#   Upright → v<version>
 #   others  → <app>-v<version>
+# A v1.2.3 tag pushed by hand leaves the others without a tag of their own, so
+# releases that carry an app's zip count towards its version as well.
+#
+# A version goes out once. The casks pin the zip's checksum and no two builds
+# give the same zip, so a published one is never replaced.
 #
 # Each app ships twice, plus install notes:
 #   <App>.zip  — stable filename, this is what the Homebrew cask downloads
 #   <App>.dmg  — drag-to-Applications installer
-#   INSTALL.txt — including the Gatekeeper un-quarantine step
+#   INSTALL-<App>.txt — including the Gatekeeper un-quarantine step
 on:
   push:
     branches: [main]
@@ -57,10 +66,25 @@ permissions:
 
 # macOS runners bill at 10x, so don't leave superseded builds running. Tags and
 # releases are exempt: cancelling half way would leave a release with only some
-# of its apps attached.
+# of its apps attached. Whether a run is cancelled is up to the one queued after
+# it, not to the run itself, so releases also need a group that ordinary pushes
+# stay out of. Within it one waits for the other, because each works out its
+# version from the one before. Only one can wait, though: GitHub drops it when a
+# third release is queued.
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !contains(github.event.head_commit.message, '[release') }}
+  group: >-
+    ${{ !startsWith(github.ref, 'refs/tags/')
+    && (inputs.publish
+    || contains(github.event.head_commit.message, '[release]')
+    || contains(github.event.head_commit.message, '[release:minor]')
+    || contains(github.event.head_commit.message, '[release:major]'))
+    && 'release' || format('build-{0}', github.ref) }}
+  cancel-in-progress: >-
+    ${{ !startsWith(github.ref, 'refs/tags/')
+    && !(inputs.publish
+    || contains(github.event.head_commit.message, '[release]')
+    || contains(github.event.head_commit.message, '[release:minor]')
+    || contains(github.event.head_commit.message, '[release:major]')) }}
 
 jobs:
   plan:
@@ -75,6 +99,8 @@ jobs:
 
       - name: Work out what to build and whether to publish
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ALL="$(find apps -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort)"
@@ -89,13 +115,12 @@ jobs:
           MODE="none"
           BUMP="patch"
 
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
             MODE="tag"
             TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG##*-v}"
+            # A name comes first, because it may begin with a v itself.
             case "$TAG" in
-              v*)
-                SELECTED="$ALL"   # a plain version tag releases the whole collection
-                ;;
               *-v*)
                 # %% strips the LONGEST -v* suffix, which mangles any name containing
                 # "-v" (snap-vanish became "snap"). % takes the shortest.
@@ -120,14 +145,36 @@ jobs:
                 fi
                 ;;
               *)
-                echo "::error::tag '$TAG' does not match v* or <app>-v*"
-                exit 1
+                SELECTED="$ALL"   # a plain version tag releases the whole collection
+                VERSION="${TAG#v}"
                 ;;
             esac
+            # Later versions are worked out from this one, so anything but plain
+            # numbers would stop them too.
+            if ! grep -qxE '(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}' <<< "$VERSION"; then
+              echo "::error::tag '$TAG' is not v<version> or <app>-v<version> with a version like 1.2.3 — delete it, or later versions may be counted from it"
+              exit 1
+            fi
             echo "Tag $TAG selects: $SELECTED"
+
+            # Never replace a published zip: the cask in people's hands has its
+            # checksum. Asked here, so that no other app goes out either. Re-running
+            # only the failed jobs of a release skips this one, and so can finish it.
+            FILES="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+              --jq ".[] | select(.draft | not) | select(.tag_name == \"$TAG\") | .assets[].name")"
+            for app in $SELECTED; do
+              if grep -qxF "$app.zip" <<< "$FILES"; then
+                echo "::error::$app.zip is already published on $TAG — release the next version instead. (A release that failed half way is finished with \"Re-run failed jobs\", not \"Re-run all jobs\".)"
+                exit 1
+              fi
+            done
 
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.publish }}" = "true" ]; then
+              if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+                echo "::error::publishing from tag '$GITHUB_REF_NAME' would put its old code out under a new version — start the run from main"
+                exit 1
+              fi
               MODE="auto"
               BUMP="${{ inputs.bump }}"
             fi
@@ -141,8 +188,8 @@ jobs:
             fi
 
           elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            # Release flag in the commit message. Read from git rather than the
-            # event payload so it behaves the same for pushes of several commits.
+            # Release flag in the commit message. Only the last commit of a push
+            # counts: a flag further back has other work on top of it.
             MSG="$(git log -1 --pretty=%B)"
             case "$MSG" in
               *'[release:major]'*) MODE="auto"; BUMP="major" ;;
@@ -196,6 +243,8 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APP_NAME="${{ matrix.app }}"
@@ -204,19 +253,46 @@ jobs:
           MODE="${{ needs.plan.outputs.mode }}"
           BUMP="${{ needs.plan.outputs.bump }}"
 
-          # Upright keeps the bare v<version> scheme because the Homebrew cask's
-          # download URL is built from it; every other app is namespaced.
+          # Upright keeps the bare v<version> scheme from when this repo held one
+          # app; every other app is namespaced.
           if [ "$APP_NAME" = "Upright" ]; then PREFIX="v"; else PREFIX="${APP_LOWER}-v"; fi
+
+          # The highest of the versions on stdin. Tags such as v0.2.0-rc1 aren't
+          # ours to count on from, but 1.0 is: a first release takes whatever the
+          # plist says. And grep finding nothing is no failure.
+          highest() {
+            { grep -xE '(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){0,2}' || true; } | sort -V | tail -1
+          }
+
+          # Everything published so far, as "<tag> <file>" lines.
+          PUBLISHED=""
+          if [ "$MODE" != "none" ]; then
+            PUBLISHED="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+              --jq '.[] | select(.draft | not) | .tag_name as $tag | .assets[] | "\($tag) \(.name)"')"
+          fi
 
           case "$MODE" in
             tag)
               # Version comes from the tag that triggered this run.
               TAG="${GITHUB_REF_NAME}"
-              VERSION="${TAG##*v}"
+              VERSION="${TAG##*-v}"
+              VERSION="${VERSION#v}"
               ;;
             auto)
-              LAST="$(git tag -l "${PREFIX}[0-9]*" | sed "s|^${PREFIX}||" | sort -V | tail -1)"
-              if [ -z "$LAST" ]; then
+              LAST="$({
+                git tag -l "${PREFIX}[0-9]*" | sed "s|^${PREFIX}||"
+                awk -v zip="${APP_NAME}.zip" '$2 == zip { print $1 }' <<< "$PUBLISHED" | sed 's/.*v//'
+              } | highest)"
+              # Running a release again must not make another one: this commit has
+              # its tag if the first attempt got that far.
+              AGAIN=""
+              if [ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]; then
+                AGAIN="$(git tag -l "${PREFIX}[0-9]*" --points-at HEAD | sed "s|^${PREFIX}||" | highest)"
+              fi
+              if [ -n "$AGAIN" ]; then
+                VERSION="$AGAIN"
+                echo "Attempt ${GITHUB_RUN_ATTEMPT}, and this commit is ${PREFIX}${VERSION} already"
+              elif [ -z "$LAST" ]; then
                 # Never released: ship what the plist already claims rather than
                 # inventing a version ahead of it.
                 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
@@ -230,7 +306,7 @@ jobs:
                   *)     PA=$((PA + 1)) ;;
                 esac
                 VERSION="${MA}.${MI}.${PA}"
-                echo "Last ${PREFIX}* tag was $LAST → $BUMP → $VERSION"
+                echo "Last released as $LAST → $BUMP → $VERSION"
               fi
               TAG="${PREFIX}${VERSION}"
               ;;
@@ -240,6 +316,15 @@ jobs:
               ;;
           esac
 
+          # An earlier attempt may have published this one already, or got only
+          # some of its files up, and then this one finishes the job.
+          DONE=false
+          if grep -qxF "$TAG ${APP_NAME}.zip" <<< "$PUBLISHED" \
+            && grep -qxF "$TAG ${APP_NAME}.dmg" <<< "$PUBLISHED"; then
+            DONE=true
+            echo "::warning::${APP_NAME} is already published on ${TAG}, so nothing new goes out — if you wanted a new version, start a new run instead of re-running this one"
+          fi
+
           # Stamp it so the shipped bundle agrees with the tag naming it.
           # CFBundleVersion uses the run number, which only ever increases.
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
@@ -248,6 +333,7 @@ jobs:
           {
             echo "version=$VERSION"
             echo "tag=$TAG"
+            echo "done=$DONE"
           } >> "$GITHUB_OUTPUT"
           echo "::notice::${APP_NAME} ${VERSION}${TAG:+ (tag $TAG)}"
 
@@ -307,8 +393,9 @@ jobs:
           # downloaded from GitHub arrives quarantined. That combination makes
           # macOS report the app as "damaged" — the least informative error it
           # has. Ship the fix next to the bundle so whoever downloads it finds
-          # it without hunting through the README.
-          cat > INSTALL.txt <<EOF
+          # it without hunting through the README. The app is in the filename
+          # because a v* tag puts several apps' files on one release.
+          cat > "INSTALL-${APP_NAME}.txt" <<EOF
           ${APP_NAME} ${VERSION} (${SHORT_SHA})
 
           Two ways in:
@@ -356,7 +443,7 @@ jobs:
           path: |
             ${{ matrix.app }}.zip
             ${{ matrix.app }}.dmg
-            INSTALL.txt
+            INSTALL-${{ matrix.app }}.txt
           # Default is `warn`, which would let a silent packaging failure pass
           # as a green run with an empty artifact.
           if-no-files-found: error
@@ -366,7 +453,7 @@ jobs:
       # repo, and they expire. A release is the only way to hand someone a link
       # that just works — so publishing is what makes these builds usable.
       - name: Publish GitHub Release
-        if: needs.plan.outputs.mode != 'none'
+        if: needs.plan.outputs.mode != 'none' && steps.version.outputs.done != 'true'
         uses: softprops/action-gh-release@v2
         with:
           # On a tag push this is the tag that triggered the run; on an auto
@@ -376,7 +463,7 @@ jobs:
           files: |
             ${{ matrix.app }}.zip
             ${{ matrix.app }}.dmg
-            INSTALL.txt
+            INSTALL-${{ matrix.app }}.txt
           fail_on_unmatched_files: true
           # A hand-pushed v* tag puts every app on one release, so each job
           # appends its own section rather than overwriting the previous app's.
@@ -401,10 +488,10 @@ jobs:
 
             `${{ matrix.app }}.zip` sha256: `${{ steps.package.outputs.sha256 }}`
 
-  # Record the released version back in the repo, so Info.plist and
-  # scripts/update-cask.sh agree with what actually shipped. Runs once, after
-  # every app has published, and reads each version from the tags that now
-  # exist rather than recomputing a bump (which would double-increment).
+  # Record the released version back in the repo, so Info.plist agrees with what
+  # actually shipped. Runs once, after every app has published, and reads each
+  # version from the tags that now exist rather than recomputing a bump (which
+  # would double-increment).
   record-versions:
     name: Commit version bump
     needs: [plan, build]
@@ -424,7 +511,9 @@ jobs:
           for app in $(echo '${{ needs.plan.outputs.apps }}' | jq -r '.[]'); do
             lower="$(echo "$app" | tr '[:upper:]' '[:lower:]')"
             if [ "$app" = "Upright" ]; then prefix="v"; else prefix="${lower}-v"; fi
-            latest="$(git tag -l "${prefix}[0-9]*" | sed "s|^${prefix}||" | sort -V | tail -1)"
+            # Plain versions only, as in "Resolve version".
+            latest="$(git tag -l "${prefix}[0-9]*" | sed "s|^${prefix}||" \
+              | { grep -xE '(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){0,2}' || true; } | sort -V | tail -1)"
             [ -z "$latest" ] && continue
 
             plist="apps/${app}/Resources/Info.plist"
