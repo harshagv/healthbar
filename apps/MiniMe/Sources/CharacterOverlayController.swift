@@ -60,6 +60,8 @@ final class CharacterOverlayController {
 
         // Already on screen? Just swap the line rather than re-running the walk.
         if phase == .speaking {
+            // He may have been cheering, which lets clicks through.
+            panel.ignoresMouseEvents = false
             render(frames: standingFrames, facingLeft: true, loops: false, bubble: true)
             scheduleTimeout(timeout)
             return
@@ -83,8 +85,9 @@ final class CharacterOverlayController {
     }
 
     /// Hand in the air, on a loop — MiniMe taking a victory lap. No buttons:
-    /// there's nothing to answer, so it plays out and leaves on its own.
-    func celebrate(message: String, duration: TimeInterval = 3.5) {
+    /// there's nothing to answer, so it plays out and he leaves, or goes on to
+    /// `next` if he came with something else to ask as well.
+    func celebrate(message: String, duration: TimeInterval = 3.5, then next: (() -> Void)? = nil) {
         guard phase == .speaking || phase == .walkingIn else { return }
         timeoutTimer?.invalidate()
 
@@ -95,7 +98,7 @@ final class CharacterOverlayController {
         render(frames: cheerFrames, facingLeft: true, loops: true, bubble: true, celebrating: true)
 
         timeoutTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
-            self?.dismiss()
+            if let next { next() } else { self?.dismiss() }
         }
     }
 

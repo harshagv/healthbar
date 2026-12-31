@@ -1,6 +1,6 @@
 import AppKit
-import AVFoundation
 import CoreGraphics
+import CoreMediaIO
 
 /// The 60-minute eye-break clock.
 ///
@@ -79,8 +79,9 @@ final class EyeBreakScheduler {
         onDue?()
     }
 
-    /// Non-nil when a break is due but must not interrupt right now.
-    private func deferralReason() -> String? {
+    /// Non-nil when something is due but must not interrupt right now. Hydration
+    /// nudges ask this too, so a call holds back both.
+    func deferralReason() -> String? {
         let hour = Calendar.current.component(.hour, from: Date())
         if hour < activeStartHour || hour >= activeEndHour { return "outside active hours" }
         if secondsIdle() > idlePauseMinutes * 60 { return "away from the keyboard" }
@@ -96,7 +97,30 @@ final class EyeBreakScheduler {
     /// A call in progress is the main thing worth deferring for. macOS exposes
     /// no public "screen is being shared" signal, so the camera stands in for
     /// it — it catches the meeting case, which is the one that actually hurts.
+    ///
+    /// Not `AVCaptureDevice.isInUseByAnotherApplication`: despite the name it
+    /// only reports *exclusive* access, and call apps share the camera, so it
+    /// stayed false through every meeting. CoreMediaIO knows whether a camera is
+    /// running for anyone. All of them are asked, since a call need not use the
+    /// default one. Reading this opens nothing and prompts for nothing.
     private func cameraInUse() -> Bool {
-        AVCaptureDevice.default(for: .video)?.isInUseByAnotherApplication ?? false
+        var address = CMIOObjectPropertyAddress(
+            mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
+            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+        let system = CMIOObjectID(kCMIOObjectSystemObject)
+        var size: UInt32 = 0
+        var used: UInt32 = 0
+        guard CMIOObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return false }
+        var cameras = [CMIOObjectID](repeating: 0, count: Int(size) / MemoryLayout<CMIOObjectID>.size)
+        guard CMIOObjectGetPropertyData(system, &address, 0, nil, size, &used, &cameras) == noErr else { return false }
+
+        address.mSelector = CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere)
+        return cameras.contains { camera in
+            var running: UInt32 = 0
+            let status = CMIOObjectGetPropertyData(camera, &address, 0, nil,
+                                                   UInt32(MemoryLayout<UInt32>.size), &used, &running)
+            return status == noErr && running != 0
+        }
     }
 }
