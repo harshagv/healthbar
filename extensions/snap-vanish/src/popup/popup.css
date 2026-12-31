@@ -9,6 +9,8 @@
 }
 
 * { box-sizing: border-box; }
+/* Or a `display` further down brings back what popup.js has hidden. */
+[hidden] { display: none !important; }
 
 body {
   width: 288px;

@@ -17,11 +17,18 @@
     requireAudioConfirm: true,
     /** Mute the mic as part of vanishing. */
     muteOnVanish: true,
-    /** Also send the meeting app's own mute hotkey so its UI agrees. */
-    syncAppMuteButton: true,
+    /**
+     * Also send the meeting app's own mute hotkey so its UI agrees. Off, because
+     * that key is a toggle: if you press the app's button at about the same
+     * moment, the two cancel out, and you come back on air.
+     */
+    syncAppMuteButton: false,
   };
 
   SV.settings = { ...SV.DEFAULTS };
+
+  /** Between pressing "Capture empty room" and the picture: time to step away. */
+  SV.CAPTURE_COUNTDOWN_MS = 5000;
 
   const listeners = new Set();
   SV.onSettingsChange = (fn) => listeners.add(fn);
@@ -47,7 +54,8 @@
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'sync') return;
       const next = {};
-      for (const [k, v] of Object.entries(changes)) next[k] = v.newValue;
+      // A setting that was removed arrives without a new value.
+      for (const [k, v] of Object.entries(changes)) next[k] = v.newValue ?? SV.DEFAULTS[k];
       apply(next);
     });
   }

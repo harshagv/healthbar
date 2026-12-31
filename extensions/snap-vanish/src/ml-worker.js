@@ -43,6 +43,14 @@ let segmenter = null;
 let handLandmarker = null;
 
 /**
+ * The canvases MediaPipe computes on. It would make its own, but then nobody
+ * could ask whether their graphics context is still there: after a crash of the
+ * graphics process inference goes on without an error, and every mask is empty.
+ */
+const canvases = [];
+const graphicsLost = () => canvases.some((c) => c.getContext('webgl2')?.isContextLost());
+
+/**
  * MediaPipe *consumes* the factory when it builds a task:
  *
  *     i = await self.ModuleFactory(...), self.ModuleFactory = self.Module = void 0
@@ -60,7 +68,8 @@ async function build(Task, modelBuffer, extra) {
   for (const delegate of ['GPU', 'CPU']) {
     try {
       self.ModuleFactory = moduleFactory;
-      return await Task.createFromOptions(
+      const canvas = new OffscreenCanvas(1, 1);
+      const task = await Task.createFromOptions(
         // Empty loader path on purpose — see the header. ModuleFactory is
         // already defined by the glue prepended to this file.
         { wasmLoaderPath: '', wasmBinaryPath: self.__svWasmBinary },
@@ -69,9 +78,12 @@ async function build(Task, modelBuffer, extra) {
           // as bytes so the worker never has to fetch anything.
           baseOptions: { modelAssetBuffer: new Uint8Array(modelBuffer), delegate },
           runningMode: 'VIDEO',
+          canvas,
           ...extra,
         }
       );
+      canvases.push(canvas);
+      return task;
     } catch (err) {
       if (delegate === 'CPU') throw err;
     }
@@ -94,17 +106,23 @@ self.onmessage = async (e) => {
       // Meet's script-src, so this route stays open.
       const vision = await import(msg.bundleUrl);
 
+      // Each on its own: either is worth having without the other. The segmenter
+      // needs WebGL even on the CPU, the hand model does not.
+      const problems = [];
+      // The first line only: MediaPipe adds a page of source locations to it.
+      const failed = (what) => (err) => { problems.push(`${what} (${String(err?.message || err).split('\n')[0]})`); return null; };
       segmenter = await build(vision.ImageSegmenter, msg.segModel, {
         outputConfidenceMasks: true,
         outputCategoryMask: false,
-      });
+      }).catch(failed('cannot tell you from the room, so vanishing needs a captured one'));
       handLandmarker = await build(vision.HandLandmarker, msg.handModel, {
         numHands: 2,
         minHandDetectionConfidence: 0.5,
         minTrackingConfidence: 0.5,
-      });
+      }).catch(failed('no gesture detection'));
+      if (!segmenter && !handLandmarker) throw new Error(problems.join('; '));
 
-      self.postMessage({ type: 'ready' });
+      self.postMessage({ type: 'ready', masks: !!segmenter, note: problems[0] ?? null });
     } catch (err) {
       self.postMessage({ type: 'error', fatal: true, message: err?.message || String(err) });
     }
@@ -134,6 +152,11 @@ self.onmessage = async (e) => {
         const hr = handLandmarker.detectForVideo(bitmap, ts);
         landmarks = hr.landmarks;
         hr.close?.();
+      }
+
+      if (graphicsLost()) {
+        self.postMessage({ type: 'error', fatal: true, message: 'the graphics process has restarted' });
+        return;
       }
 
       bitmap.close();

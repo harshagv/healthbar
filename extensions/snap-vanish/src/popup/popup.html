@@ -8,7 +8,7 @@
 <body>
   <header>
     <h1>Snap&nbsp;Vanish</h1>
-    <label class="switch" title="Enable snap detection">
+    <label class="switch" title="Switch Snap Vanish on or off">
       <input type="checkbox" id="enabled">
       <span class="slider"></span>
     </label>
@@ -22,7 +22,7 @@
 
   <div class="row actions">
     <button id="snapNow" class="primary">Snap now</button>
-    <button id="capturePlate" title="Step out of frame first, then click">Capture empty room</button>
+    <button id="capturePlate" title="Click, then step out of frame: there are 5 seconds to do so">Capture empty room</button>
   </div>
 
   <div class="field">
@@ -49,7 +49,7 @@
   <div class="field checks">
     <label><input type="checkbox" id="requireAudioConfirm"> Confirm with the snap sound</label>
     <label><input type="checkbox" id="muteOnVanish"> Mute my mic when I vanish</label>
-    <label><input type="checkbox" id="syncAppMuteButton"> Also press the app's mute key</label>
+    <label title="So that the app's button shows you as muted as well. If you use that button at the same moment, the two can cancel out."><input type="checkbox" id="syncAppMuteButton"> Also press the app's mute key (check your mic when you're back)</label>
   </div>
 
   <footer>

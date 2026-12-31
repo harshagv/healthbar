@@ -1,12 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Snap Vanish",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Snap your fingers on camera and dissolve into dust. Your mic mutes, the room behind you stays. Snap again to come back.",
   "minimum_chrome_version": "116",
   "permissions": [
-    "storage",
-    "scripting"
+    "storage"
   ],
   "action": {
     "default_title": "Snap Vanish",
