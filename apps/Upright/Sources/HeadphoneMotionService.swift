@@ -24,7 +24,9 @@ final class HeadphoneMotionService: NSObject, ObservableObject {
 
     @Published private(set) var isConnected = false
     @Published private(set) var isAvailable = false
-    @Published private(set) var hasData = false
+    @Published private(set) var hasData = false {
+        didSet { if oldValue, !hasData { onSignalLost?() } }
+    }
     @Published private(set) var lastError: String?
 
     /// Latest pitch in degrees (plain stored value; not observed).
@@ -33,17 +35,23 @@ final class HeadphoneMotionService: NSObject, ObservableObject {
     /// Called for every motion sample with the current pitch in degrees.
     var onMotion: ((Double) -> Void)?
 
-    private let manager = CMHeadphoneMotionManager()
+    /// Called when the samples end: the AirPods are gone, or we stopped.
+    var onSignalLost: (() -> Void)?
+
+    private let manager: CMHeadphoneMotionManager
     private var isRunning = false
 
-    override init() {
+    /// `makeManager` is there for the tests, which have no AirPods and must not
+    /// raise the Motion permission prompt.
+    init(makeManager: () -> CMHeadphoneMotionManager = { CMHeadphoneMotionManager() }) {
+        manager = makeManager()
         super.init()
         manager.delegate = self
         isAvailable = manager.isDeviceMotionAvailable
     }
 
     var authState: AuthState {
-        switch CMHeadphoneMotionManager.authorizationStatus() {
+        switch type(of: manager).authorizationStatus() {
         case .notDetermined: return .notDetermined
         case .denied:        return .denied
         case .restricted:    return .restricted
@@ -62,7 +70,9 @@ final class HeadphoneMotionService: NSObject, ObservableObject {
         isRunning = true
         lastError = nil
         manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, error in
-            guard let self else { return }
+            // A reading already queued on main when we stopped still arrives, and
+            // would bring `hasData` back for good.
+            guard let self, self.isRunning else { return }
             if let error {
                 self.lastError = error.localizedDescription
                 return
@@ -78,7 +88,14 @@ final class HeadphoneMotionService: NSObject, ObservableObject {
         }
     }
 
+    /// Core Motion may not say that the AirPods have gone, so this is for whoever
+    /// notices that the samples have stopped. The next one brings `hasData` back.
+    func samplesDriedUp() {
+        if hasData { hasData = false }
+    }
+
     func stop() {
+        lastError = nil
         guard isRunning else { return }
         manager.stopDeviceMotionUpdates()
         isRunning = false

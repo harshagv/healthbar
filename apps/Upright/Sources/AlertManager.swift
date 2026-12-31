@@ -22,8 +22,30 @@ final class AlertManager {
     }
 
     private var lastAlert: Date?
-    private let synth = AVSpeechSynthesizer()
     private var sound = NSSound(named: "Funk")
+
+    private let play: (NSSound?) -> Void
+    private let speak: (AVSpeechUtterance) -> Void
+    private let post: (UNNotificationRequest) -> Void
+
+    /// The three ways out of the app are closures so the tests can see which
+    /// cues a nudge uses without making one.
+    init(
+        play: @escaping (NSSound?) -> Void = { sound in
+            sound?.stop()
+            sound?.play()
+        },
+        speak: @escaping (AVSpeechUtterance) -> Void = { [synth = AVSpeechSynthesizer()] in
+            synth.speak($0)
+        },
+        post: @escaping (UNNotificationRequest) -> Void = {
+            UNUserNotificationCenter.current().add($0)
+        }
+    ) {
+        self.play = play
+        self.speak = speak
+        self.post = post
+    }
 
     private func reloadSound() {
         sound = NSSound(named: NSSound.Name(soundName)) ?? NSSound(named: "Funk")
@@ -31,11 +53,13 @@ final class AlertManager {
 
     /// Play the currently selected alert sound once (for previewing in settings).
     func previewSound() {
-        sound?.stop()
-        sound?.play()
+        play(sound)
     }
 
     func requestNotificationAuthorization() {
+        // `current()` traps in a process that isn't an app bundle, which is what
+        // the test runner is.
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
@@ -47,17 +71,17 @@ final class AlertManager {
     }
 
     func triggerSlouchAlert(deviation: Double, now: Date = Date()) {
-        if let lastAlert, now.timeIntervalSince(lastAlert) < cooldown { return }
+        // `abs`, or setting the clock back an hour would silence nudges for that hour.
+        if let lastAlert, abs(now.timeIntervalSince(lastAlert)) < cooldown { return }
         lastAlert = now
 
         if soundEnabled {
-            sound?.stop()
-            sound?.play()
+            play(sound)
         }
         if voiceEnabled {
             let utterance = AVSpeechUtterance(string: "Sit up straight")
             utterance.rate = 0.5
-            synth.speak(utterance)
+            speak(utterance)
         }
         if notificationEnabled {
             postNotification(deviation: deviation)
@@ -66,7 +90,7 @@ final class AlertManager {
 
     private func postNotification(deviation: Double) {
         let content = UNMutableNotificationContent()
-        content.title = "Fix your upright"
+        content.title = "Fix your posture"
         content.body = String(
             format: "Your head dropped %.0f° below your baseline — straighten your neck.",
             abs(deviation)
@@ -77,6 +101,6 @@ final class AlertManager {
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        post(request)
     }
 }

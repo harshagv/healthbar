@@ -18,6 +18,9 @@ struct DayStat: Codable, Identifiable {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
+        // Where the clocks go forward at midnight (Cairo, say) that day has no
+        // 00:00, and a strict parser turns the whole date down.
+        f.isLenient = true
         return f
     }()
     private static let weekday: DateFormatter = {
@@ -38,9 +41,10 @@ final class HistoryStore: ObservableObject {
     @Published private(set) var days: [String: DayStat] = [:]
 
     private let key = "historyDays"
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         load()
     }
 

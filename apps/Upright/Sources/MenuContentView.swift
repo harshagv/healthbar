@@ -7,7 +7,7 @@ struct MenuContentView: View {
     @State private var showSettings = false
     @State private var showHistory = false
 
-    static let repoURL = URL(string: "https://github.com/harshagv/upright")!
+    static let repoURL = URL(string: "https://github.com/harshagv/healthbar")!
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -63,8 +63,13 @@ struct MenuContentView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            } else if state.isMonitoring {
+            } else if state.isMonitoring && state.motion.hasData {
                 Text(String(format: "Live pitch: %.0f°", state.livePitch))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if state.isMonitoring && state.motion.lastError == nil && !state.motionAccessRefused {
+                // Other headphones connect just as well but never send a reading.
+                Text("Needs AirPods (Pro/3/Max) or Beats Fit Pro.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -76,7 +81,7 @@ struct MenuContentView: View {
     private var statsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 0) {
-                statTile("Good upright", String(format: "%.0f%%", state.goodUprightPercent))
+                statTile("Good posture", String(format: "%.0f%%", state.goodUprightPercent))
                 statTile("Slouches", "\(state.slouchEvents)")
                 statTile("Session", state.monitoredTimeString)
             }
@@ -332,8 +337,9 @@ struct MenuContentView: View {
     }
 
     private var statusColor: Color {
-        if state.motion.lastError != nil { return .orange }
+        if state.motion.lastError != nil || state.motionAccessRefused { return .orange }
         if !state.isMonitoring { return state.isConnected ? .green : .secondary }
+        if !state.motion.hasData { return .secondary }
         if !state.isCalibrated { return .blue }
         switch state.uprightState {
         case .good:    return .green

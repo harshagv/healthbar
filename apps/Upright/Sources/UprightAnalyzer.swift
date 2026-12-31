@@ -57,6 +57,26 @@ final class UprightAnalyzer {
         drop = 0
     }
 
+    /// Start afresh from the same baseline once the readings have broken off.
+    /// Nobody knows what the head did in between, so neither the old angle nor
+    /// the time that went by may count towards a slouch.
+    func signalLost() {
+        smoothed = nil
+        badSince = nil
+        goodSince = nil
+        state = isCalibrated ? .good : .unknown   // as after `calibrate()`
+        drop = 0
+    }
+
+    /// Carry on after a short gap in the readings. The verdict and the time held so
+    /// far stand, but the gap adds nothing to them. The old angle goes, or it would
+    /// blend into the next reading of someone who has sat up meanwhile.
+    func skip(gap: TimeInterval) {
+        smoothed = nil
+        badSince? += gap
+        goodSince? += gap
+    }
+
     @discardableResult
     func update(pitchDegrees: Double, now: Date = Date()) -> UprightState {
         // Low-pass filter.

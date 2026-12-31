@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreMotion
 import ServiceManagement
 import AppKit
 
@@ -15,13 +16,15 @@ struct DeviationSample: Identifiable {
 /// settings to UserDefaults.
 final class AppState: ObservableObject {
 
-    let motion = HeadphoneMotionService()
+    let motion: HeadphoneMotionService
     let analyzer = UprightAnalyzer()
-    let alerts = AlertManager()
-    let audio = AudioDeviceMonitor()
-    let history = HistoryStore()
+    let alerts: AlertManager
+    let audio: AudioDeviceMonitor
+    let history: HistoryStore
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let clock: () -> Date
+    private let loginItem: SMAppService
     private var cancellables = Set<AnyCancellable>()
 
     // MARK: Live, observable state
@@ -46,6 +49,19 @@ final class AppState: ObservableObject {
     @Published var popoverIsOpen = false {
         didSet {
             guard popoverIsOpen, popoverIsOpen != oldValue else { return }
+            // Catch up on what changes without telling us: Login Items in System
+            // Settings and, when no readings are coming in, that very fact, the
+            // date, and whether there is anything to listen to by now.
+            loginItemError = nil
+            refreshLoginItemStatus()
+            if isMonitoring {
+                let now = clock()
+                if let last = lastReadingTime, abs(now.timeIntervalSince(last)) >= stallSeconds {
+                    motion.samplesDriedUp()
+                }
+                startDayIfNeeded(now: now)
+                motion.start()   // does nothing if it is running already
+            }
             // Start the live chart fresh each time the panel is opened.
             recentSamples = []
             sampleIndex = 0
@@ -56,7 +72,7 @@ final class AppState: ObservableObject {
 
     // MARK: Session stats
     //
-    // These accumulate every sample for history, but are plain (non-published)
+    // These accumulate every sample for the tiles, but are plain (non-published)
     // so they don't churn SwiftUI while the panel is closed. While the panel is
     // open, the live `livePitch` / `deviation` / `recentSamples` updates drive
     // the refresh that repaints these tiles.
@@ -66,12 +82,19 @@ final class AppState: ObservableObject {
     private(set) var slouchEvents = 0
     @Published private(set) var recentSamples: [DeviationSample] = []
 
-    private var lastSampleTime: Date?
+    private var lastSampleTime: Date?    // counted ones, so only once calibrated
+    private var lastReadingTime: Date?   // any at all
     private var lastChartTime: Date?
     private var previousState: UprightState = .unknown
     private var sampleIndex = 0
     private var sessionStartTime: Date?
     private let chartWindowSeconds: Double = 60
+    private let stallSeconds: Double = 2   // no readings for this long is a gap
+    private let lostSeconds: Double = 10   // and after this long, a fresh start
+
+    /// The part of the session that isn't in the history yet, one entry per
+    /// calendar day. `start` is a moment on that day.
+    private var unlogged: [(start: Date, good: Double, bad: Double, slouches: Int)] = []
 
     // MARK: Settings (persisted)
 
@@ -100,7 +123,25 @@ final class AppState: ObservableObject {
         didSet { analyzer.invert = invert; defaults.set(invert, forKey: "invert") }
     }
 
-    init() {
+    /// The app takes every default. The tests pass a throwaway `defaults`, a
+    /// clock they can wind, and stand-ins for the AirPods, the alert cues, the
+    /// audio output and the login item.
+    init(
+        defaults: UserDefaults = .standard,
+        clock: @escaping () -> Date = { Date() },
+        makeMotionManager: () -> CMHeadphoneMotionManager = { CMHeadphoneMotionManager() },
+        makeAlerts: () -> AlertManager = { AlertManager() },
+        makeAudio: () -> AudioDeviceMonitor = { AudioDeviceMonitor() },
+        loginItem: SMAppService = .mainApp
+    ) {
+        self.defaults = defaults
+        self.clock = clock
+        self.loginItem = loginItem
+        motion = HeadphoneMotionService(makeManager: makeMotionManager)
+        alerts = makeAlerts()
+        audio = makeAudio()
+        history = HistoryStore(defaults: defaults)
+
         defaults.register(defaults: [
             "threshold": 15.0,
             "holdSeconds": 3.0,
@@ -133,6 +174,9 @@ final class AppState: ObservableObject {
 
         motion.onMotion = { [weak self] pitch in
             self?.handle(pitch: pitch)
+        }
+        motion.onSignalLost = { [weak self] in
+            self?.signalLost()
         }
 
         // Re-publish nested object changes (connection / audio route) to the UI.
@@ -200,18 +244,18 @@ final class AppState: ObservableObject {
     // MARK: Launch at login
 
     func refreshLoginItemStatus() {
-        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        launchAtLogin = (loginItem.status == .enabled)
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled {
-                if SMAppService.mainApp.status != .enabled {
-                    try SMAppService.mainApp.register()
+                if loginItem.status != .enabled {
+                    try loginItem.register()
                 }
             } else {
-                if SMAppService.mainApp.status == .enabled {
-                    try SMAppService.mainApp.unregister()
+                if loginItem.status == .enabled {
+                    try loginItem.unregister()
                 }
             }
             loginItemError = nil
@@ -219,25 +263,51 @@ final class AppState: ObservableObject {
             loginItemError = error.localizedDescription
         }
         refreshLoginItemStatus()
+        // Once switched off in System Settings, it can only be allowed there.
+        if enabled, loginItem.status == .requiresApproval {
+            loginItemError = "Allow Upright in System Settings › General › Login Items."
+        }
     }
 
     // MARK: Pipeline
 
-    /// Save the current session's accumulated time into today's history, then
-    /// zero the live counters so they can't be double-counted.
+    /// Save what the history doesn't have of the current session yet, each day's
+    /// time under that day, and forget it so it can't be double-counted.
     func flushSessionToHistory() {
-        let total = goodSeconds + badSeconds
-        guard total >= 5 else { return }   // ignore trivial/aborted sessions
-        history.record(good: goodSeconds, bad: badSeconds, slouches: slouchEvents, on: Date())
-        goodSeconds = 0
-        badSeconds = 0
-        slouchEvents = 0
+        // Ignore trivial/aborted sessions. This goes by the whole session, so
+        // that one running past midnight loses neither end of it.
+        guard goodSeconds + badSeconds >= 5 else { return }
+        for day in unlogged where day.good + day.bad > 0 {
+            history.record(good: day.good, bad: day.bad, slouches: day.slouches, on: day.start)
+        }
+        unlogged = []
+    }
+
+    /// Give today an entry in `unlogged`. When the last one is for an earlier
+    /// day, that day is over and goes into the history now: nothing makes anyone
+    /// press Stop at midnight.
+    private func startDayIfNeeded(now: Date) {
+        if let start = unlogged.last?.start, Calendar.current.isDate(start, inSameDayAs: now) { return }
+        flushSessionToHistory()
+        unlogged.append((start: now, good: 0, bad: 0, slouches: 0))
+    }
+
+    /// With the AirPods out, or monitoring stopped, the last verdict is no longer
+    /// true of anyone.
+    private func signalLost() {
+        analyzer.signalLost()
+        uprightState = .unknown
+        previousState = .unknown
+        livePitch = 0
+        deviation = 0
+        updateMenuBarSymbol()
     }
 
     private func resetSession() {
         goodSeconds = 0
         badSeconds = 0
         slouchEvents = 0
+        unlogged = []
         recentSamples = []
         sampleIndex = 0
         lastSampleTime = nil
@@ -247,8 +317,27 @@ final class AppState: ObservableObject {
     }
 
     private func handle(pitch: Double) {
-        let now = Date()
+        let now = clock()
         guard isMonitoring else { return }
+        lastReadingTime = now
+
+        // The readings can also dry up without a disconnect (the Mac asleep, or a
+        // hiccup in Bluetooth), or the clock can be set to another time. Neither
+        // may count towards the hold, but a hiccup doesn't end a slouch either.
+        let elapsed = lastSampleTime.map { now.timeIntervalSince($0) }
+        if let elapsed {
+            if elapsed >= lostSeconds || elapsed <= -stallSeconds {
+                analyzer.signalLost()
+            } else if elapsed >= stallSeconds {
+                analyzer.skip(gap: elapsed)
+            }
+            // Take the live chart back along with the clock, or it would stand
+            // still until the clock has caught up.
+            if elapsed < 0 {
+                sessionStartTime? += elapsed
+                lastChartTime? += elapsed
+            }
+        }
 
         let state = analyzer.update(pitchDegrees: pitch, now: now)
         let drop = analyzer.drop
@@ -259,21 +348,31 @@ final class AppState: ObservableObject {
         if state != uprightState { uprightState = state }
 
         if isCalibrated {
+            startDayIfNeeded(now: now)
+            let today = unlogged.count - 1
+
             // Time spent in good vs bad upright (ignore large gaps / stalls).
-            if let last = lastSampleTime {
-                let dt = now.timeIntervalSince(last)
-                if dt > 0, dt < 2 {
-                    if state == .bad { badSeconds += dt }
-                    else if state == .good { goodSeconds += dt }
+            if let dt = elapsed, dt > 0, dt < stallSeconds {
+                if state == .bad {
+                    badSeconds += dt
+                    unlogged[today].bad += dt
+                } else if state == .good {
+                    goodSeconds += dt
+                    unlogged[today].good += dt
                 }
             }
             lastSampleTime = now
 
-            if state == .bad, previousState != .bad { slouchEvents += 1 }
+            if state == .bad, previousState != .bad {
+                slouchEvents += 1
+                unlogged[today].slouches += 1
+            }
         }
         previousState = state
 
-        if state == .bad {
+        // `.bad` outlasts the slouch by the recovery time, so look at the head as
+        // well: nobody wants to be told off after sitting up.
+        if state == .bad, drop >= analyzer.thresholdDegrees {
             alerts.triggerSlouchAlert(deviation: drop, now: now)
         }
 
@@ -314,7 +413,10 @@ final class AppState: ObservableObject {
 
     var connectionText: String {
         if motion.hasData { return "AirPods connected" }
-        if audio.headphonesConnected {
+        if motionAccessRefused { return "No Motion access" }
+        // While monitoring, only readings count. Any Bluetooth speaker passes for
+        // headphones here.
+        if audio.headphonesConnected, !isMonitoring {
             return audio.deviceName.isEmpty ? "Headphones connected" : "\(audio.deviceName) connected"
         }
         if !motion.isAvailable { return "Headphone motion unavailable" }
@@ -325,12 +427,23 @@ final class AppState: ObservableObject {
         motion.hasData || audio.headphonesConnected
     }
 
+    /// Core Motion keeps a refusal to itself: no readings, and no error either.
+    /// The answer also comes after `start()` has returned, so ask each time.
+    var motionAccessRefused: Bool {
+        guard isMonitoring, !motion.hasData else { return false }
+        return motion.authState == .denied || motion.authState == .restricted
+    }
+
     var statusHeadline: String {
+        if motionAccessRefused {
+            return "Motion access is off. Allow it in System Settings › Privacy & Security › Motion & Fitness, then quit and reopen Upright."
+        }
         if let err = motion.lastError { return err }
         if !isMonitoring { return "Paused" }
+        if !motion.hasData { return "Waiting for AirPods…" }
         if !isCalibrated { return "Sit upright, then Calibrate" }
         switch uprightState {
-        case .good:    return "Good upright"
+        case .good:    return "Good posture"
         case .bad:     return "Slouching — straighten up"
         case .unknown: return "Reading…"
         }

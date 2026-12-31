@@ -9,19 +9,21 @@ final class AudioDeviceMonitor: ObservableObject {
     @Published private(set) var headphonesConnected = false
     @Published private(set) var deviceName = ""
 
-    init() {
+    private let currentOutput: () -> (name: String, transport: UInt32)?
+
+    /// `currentOutput` is there for the tests, which can't plug anything in.
+    init(currentOutput: @escaping () -> (name: String, transport: UInt32)? = AudioDeviceMonitor.defaultOutput) {
+        self.currentOutput = currentOutput
         refresh()
         addListener()
     }
 
     func refresh() {
-        guard let device = defaultOutputDevice() else {
+        guard let (name, transport) = currentOutput() else {
             headphonesConnected = false
             deviceName = ""
             return
         }
-        let name = name(of: device)
-        let transport = transportType(of: device)
         let lower = name.lowercased()
 
         deviceName = name
@@ -35,7 +37,11 @@ final class AudioDeviceMonitor: ObservableObject {
 
     // MARK: CoreAudio plumbing
 
-    private func defaultOutputDevice() -> AudioDeviceID? {
+    static func defaultOutput() -> (name: String, transport: UInt32)? {
+        defaultOutputDevice().map { (name(of: $0), transportType(of: $0)) }
+    }
+
+    private static func defaultOutputDevice() -> AudioDeviceID? {
         var deviceID = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var address = AudioObjectPropertyAddress(
@@ -47,7 +53,7 @@ final class AudioDeviceMonitor: ObservableObject {
         return status == noErr ? deviceID : nil
     }
 
-    private func name(of device: AudioDeviceID) -> String {
+    private static func name(of device: AudioDeviceID) -> String {
         var cfName: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         var address = AudioObjectPropertyAddress(
@@ -59,7 +65,7 @@ final class AudioDeviceMonitor: ObservableObject {
         return cfName.takeRetainedValue() as String
     }
 
-    private func transportType(of device: AudioDeviceID) -> UInt32 {
+    private static func transportType(of device: AudioDeviceID) -> UInt32 {
         var transport = UInt32(0)
         var size = UInt32(MemoryLayout<UInt32>.size)
         var address = AudioObjectPropertyAddress(
