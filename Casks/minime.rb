@@ -11,6 +11,7 @@ cask "minime" do
   desc "Menu-bar hydration tracker and eye-break reminder fronted by a pixel-art character"
   homepage "https://github.com/harshagv/healthbar"
 
+  depends_on arch: :arm64     # CI builds for Apple Silicon only
   depends_on macos: :sonoma   # macOS 14+ (symbol form means "this version or newer")
 
   app "MiniMe.app"
@@ -23,13 +24,6 @@ cask "minime" do
       xattr -dr com.apple.quarantine "#{appdir}/MiniMe.app"
 
     Then open MiniMe from Launchpad/Spotlight; it appears in the menu bar.
-
-    MiniMe asks for camera access only to check whether the camera is already
-    busy, so an eye break never dims your screen mid-call. It never records
-    video, and declining simply means breaks are not deferred during calls.
-
-    Spoken nudges are off by default. Turning them on uses a Personal Voice if
-    you have one set up in System Settings, otherwise a system voice.
   EOS
 
   zap trash: [
