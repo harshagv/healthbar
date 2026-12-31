@@ -1,6 +1,6 @@
 cask "upright" do
-  version "0.1.2"
-  sha256 "98a4a01567bf65dc561c6463918cb06284aff2c68f9eae21eea44f4ff5bde23e"   # auto-set by scripts/update-cask.sh
+  version "0.1.3"
+  sha256 "2de71ec4b18910e06afa0e4a635bff7f7f21166be4242a0bc7737eaf8ecf2678"   # auto-set by scripts/update-cask.sh
 
   url "https://github.com/harshagv/healthbar/releases/download/v#{version}/Upright.zip"
   name "Upright"
