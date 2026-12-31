@@ -53,17 +53,32 @@ final class SpriteLibrary {
         surprised = SpriteLibrary.load("expr_surprised")
         shades    = SpriteLibrary.load("expr_shades")
 
-        // Silence means the resource bundle landed where Bundle.module expects.
-        // If build.sh ever stops copying it into Contents/Resources the UI would
-        // just render nothing, so say so out loud instead.
+        // If build.sh ever stops copying the artwork into Contents/Resources the
+        // UI would just render nothing, so say so out loud instead.
         if !isLoaded {
             FileHandle.standardError.write(Data(
                 "MiniMe: sprite frames failed to load — is Sprites/ in the resource bundle?\n".utf8))
         }
     }
 
+    /// Where the frames live, or nil if they didn't ship.
+    ///
+    /// Not simply `Bundle.module`: SwiftPM generates that to look at the top of
+    /// the .app, then at the build folder of the Mac that compiled it, and to
+    /// trap if neither is there. It never looks in Contents/Resources, so 0.1.0
+    /// ran on the Mac that built it and died at launch on every other one.
+    private static let artwork: Bundle? = {
+        // Same *_<App>.bundle match build.sh uses to copy it in.
+        let shipped = Bundle.main.urls(forResourcesWithExtension: "bundle", subdirectory: nil)?
+            .first { $0.lastPathComponent.hasSuffix("_MiniMe.bundle") }
+        if let shipped { return Bundle(url: shipped) }
+
+        // `swift run` and `swift test` have a build folder and no .app around them.
+        return Bundle.main.bundleURL.pathExtension == "app" ? nil : .module
+    }()
+
     private static func load(_ name: String) -> NSImage? {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Sprites") else {
+        guard let url = artwork?.url(forResource: name, withExtension: "png", subdirectory: "Sprites") else {
             return nil
         }
         return NSImage(contentsOf: url)

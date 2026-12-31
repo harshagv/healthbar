@@ -71,8 +71,8 @@ else
 fi
 
 # SwiftPM emits declared target resources as a sibling .bundle named
-# <Package>_<Target>.bundle. It must live inside Contents/Resources or
-# `Bundle.module` compiles fine and then traps at runtime in the assembled app.
+# <Package>_<Target>.bundle. It must live inside Contents/Resources, and the app
+# must look for it there itself: `Bundle.module` doesn't (see SpriteLibrary.swift).
 #
 # Match only this app's bundle: the bin directory is shared across products, so
 # a bare *.bundle glob would staple every other app's resources into this one.

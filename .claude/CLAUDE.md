@@ -102,7 +102,7 @@ ONLY, never ad-hoc), `build.sh` / `Makefile` (bundle assembly + signing).
   window, so MiniMe talks in deficits ("800 ml behind") not remainders.
 - `HistoryStore.swift` — per-day `DayStat` (water, breaks taken/skipped, the
   goal in force that day) in UserDefaults JSON, pruned to 90 days; streaks.
-- `SpriteLibrary.swift` — loads pixel-art frames from `Bundle.module`; warns on
+- `SpriteLibrary.swift` — loads pixel-art frames from Contents/Resources; warns on
   stderr if the resource bundle is missing rather than rendering nothing.
 - `SpriteAnimationView.swift` — frame player; `.interpolation(.none)` keeps the
   pixels crisp when scaled.
@@ -152,9 +152,12 @@ deferral asks whether the camera is busy — MiniMe never captures video.
   into a bin directory *shared by every product*, so `build.sh` copies only
   `*_<AppName>.bundle`. A bare `*.bundle` glob staples one app's resources into
   another's bundle (Upright shipped MiniMe's sprites this way once).
-- **`Bundle.module` needs the bundle inside `Contents/Resources`** — it compiles
-  fine without it and traps at runtime in the assembled app. `SpriteLibrary`
-  warns on stderr instead of silently rendering nothing.
+- **Never read resources through `Bundle.module` in an assembled app.** It looks
+  at the top of the `.app` and then at the absolute build path of the Mac that
+  compiled it, never in `Contents/Resources`, and traps if both are missing. So it
+  works on the machine that built it and crashes at launch on every other one
+  (MiniMe 0.1.0 shipped like that). `SpriteLibrary` finds the bundle itself; test
+  with `.build` moved away.
 - **Personal Voice works ad-hoc.** `AVSpeechSynthesizer.requestPersonalVoiceAuthorization()`
   returns `.authorized` from an ad-hoc signed bundle — no Developer ID and no
   entitlement, so it avoids the AMFI trap above. Verified on macOS 26.5.1.
