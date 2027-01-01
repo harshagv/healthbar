@@ -83,7 +83,7 @@ describe('in a call', () => {
 
   test('a setting changed in the popup applies to the next vanish', async () => {
     const call = await Call.joinAndSettleIn();
-    await call.extension.storage.api.sync.set({ muteOnVanish: false });
+    await call.extension.storage.api.local.set({ muteOnVanish: false });
     await call.toggle();
     await call.runUntilStill();
     assertEmptyRoom(call);
@@ -94,7 +94,7 @@ describe('in a call', () => {
     const call = await Call.joinAndSettleIn();
     await call.toggle();
     await call.runUntilStill();
-    await call.extension.storage.api.sync.set({ muteOnVanish: false });
+    await call.extension.storage.api.local.set({ muteOnVanish: false });
     await call.toggle();
     await call.runUntilStill();
     assert.equal(call.hears(), true);
@@ -359,8 +359,82 @@ describe('a camera that stops, changes or comes back while you are gone', () => 
   });
 });
 
+describe('a page that was reloaded while you were gone', () => {
+  /** …and has asked for camera and microphone as soon as it could. */
+  const reloaded = async ({ constraints, ...options } = {}) => {
+    const call = new Call(options);
+    call.extension.hello = async () => ({ visible: false });
+    await call.openCamera(constraints);
+    await call.run(500);
+    return call;
+  };
+  const AUDIO = { audio: true };
+
+  test('shows black instead of you when it has no picture of the room, and says why', async () => {
+    const call = await reloaded();
+    assert.equal(call.showsYou, false);
+    assert.equal(call.hears(), false);
+    const { ready, visible, notice } = await call.status();
+    assert.deepEqual([ready, visible], [true, false]);
+    assert.match(notice, /before this page was loaded.*Snap now.*black/);
+  });
+
+  test('shows you again once you come back, and says no more about it', async () => {
+    const call = await reloaded();
+    assert.deepEqual(await call.toggle(), { ok: true, visible: true });
+    await call.run(200);
+    assertCamera(call);
+    assert.equal(call.hears(), true);
+    assert.equal((await call.status()).notice, null);
+    assert.deepEqual(call.extension.announced, [{ type: 'sv:state', visible: true }]);
+  });
+
+  test('does not leave you muted without a way back when the camera is off', async () => {
+    const call = await reloaded({ constraints: AUDIO });
+    assert.equal(call.hears(), false);
+    const { ready, visible, camera } = await call.status();
+    assert.deepEqual([ready, visible, camera], [true, false, false]);
+    assert.deepEqual(await call.toggle(), { ok: true, visible: true, idle: true }, 'a tab with a call in it goes first');
+    assert.equal(call.hears(), true);
+    // That was the way back. Vanishing still takes a camera.
+    assert.match((await call.toggle()).reason, NOT_READY);
+    assert.equal(call.hears(), true);
+  });
+
+  test('has you back when Snap Vanish was switched off in between', async () => {
+    const call = await reloaded({ settings: { enabled: false } });
+    assertCamera(call);
+    assert.equal(call.hears(), true);
+    assert.deepEqual(call.extension.announced, [{ type: 'sv:state', visible: true }]);
+  });
+
+  test('knows it from the page before when an update made the extension forget', async () => {
+    const old = await Call.joinAndSettleIn();
+    await old.toggle();
+    await old.runUntilStill();
+    old.updateExtension();
+    old.page.hide();
+
+    const call = await Call.join({ notes: old.page.notes });
+    assert.equal(call.showsYou, false);
+    assert.equal(call.hears(), false);
+    assert.deepEqual(call.extension.announced, [{ type: 'sv:state', visible: false }], 'the extension is to know again');
+    assert.deepEqual(call.page.notes, {}, 'the note is for one page only');
+  });
+
+  test('finds no such note when you were there, or the extension knows anyway', async () => {
+    const there = await Call.join();
+    there.updateExtension();
+    there.page.hide();
+    const known = await Call.joinAndSettleIn();
+    await known.toggle();
+    known.page.hide();
+    assert.deepEqual([there.page.notes, known.page.notes], [{}, {}]);
+  });
+});
+
 describe('the settings, changed during a call', () => {
-  const set = (call, values) => call.extension.storage.api.sync.set(values);
+  const set = (call, values) => call.extension.storage.api.local.set(values);
   const ownMics = (call) => call.page.opened.filter((o) => o.by === 'extension' && o.stream.getTracks().some((t) => t.readyState === 'live')).length;
 
   test('switched off, it brings you back, lets go of the microphone and passes the camera on', async () => {
@@ -473,7 +547,7 @@ describe('snapping your fingers', () => {
 
   test('does nothing while the extension is switched off', async () => {
     const call = await Call.joinAndCapture();
-    await call.extension.storage.api.sync.set({ enabled: false });
+    await call.extension.storage.api.local.set({ enabled: false });
     await call.snap();
     assert.equal(await visible(call), true);
   });
@@ -547,9 +621,7 @@ describe('the meeting keeps your camera', () => {
     const call = await Call.joinAndCapture();
     await call.toggle();
     await call.runUntilStill();
-    const { chrome } = call.page.isolated.self;
-    chrome.runtime.id = undefined;
-    chrome.runtime.sendMessage = () => { throw new Error('Extension context invalidated.'); };
+    call.updateExtension();
     await call.run(2000);
     assertEmptyRoom(call);
     assert.equal(call.hears(), false);

@@ -25,6 +25,13 @@
     syncAppMuteButton: false,
   };
 
+  /**
+   * Kept on this computer, not in chrome.storage.sync. Synced, they changed
+   * here as soon as you changed them anywhere else: switching Snap Vanish off on
+   * another computer brought you back, on air, in a call you were gone from.
+   */
+  const AREA = 'local';
+
   SV.settings = { ...SV.DEFAULTS };
 
   /** Between pressing "Capture empty room" and the picture: time to step away. */
@@ -42,7 +49,7 @@
 
   SV.loadSettings = async () => {
     try {
-      const stored = await chrome.storage.sync.get(SV.DEFAULTS);
+      const stored = await chrome.storage[AREA].get(SV.DEFAULTS);
       apply(stored);
     } catch (_) {
       // Storage can be unavailable in a torn-down frame; defaults are fine.
@@ -52,7 +59,7 @@
 
   if (chrome?.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'sync') return;
+      if (area !== AREA) return;
       const next = {};
       // A setting that was removed arrives without a new value.
       for (const [k, v] of Object.entries(changes)) next[k] = v.newValue ?? SV.DEFAULTS[k];

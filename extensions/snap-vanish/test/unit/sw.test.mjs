@@ -1,10 +1,11 @@
 // The service worker: where the keyboard shortcut goes, and the toolbar badge.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { FakeStorage } from './support/browser.mjs';
 import { Clock, asSeen, loadScripts, matches, settle } from './support/world.mjs';
 
 /** A browser window with `tabs`, one of which may be `active`. */
-function worker(tabs, { deliver = async () => ({ ok: true }) } = {}) {
+function worker(tabs, { deliver = async () => ({ ok: true }), storage = new FakeStorage() } = {}) {
   const listeners = {}, sent = [], badges = {}, colours = {}, clock = new Clock();
   const on = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
   loadScripts(['src/sw.js'], {
@@ -12,8 +13,10 @@ function worker(tabs, { deliver = async () => ({ ok: true }) } = {}) {
     globals: {
       chrome: {
         commands: { onCommand: on('command') },
-        runtime: { onMessage: on('message') },
+        runtime: { onMessage: on('message'), onInstalled: on('installed') },
+        storage: storage.api,
         tabs: {
+          onRemoved: on('removed'),
           query: async ({ active, url }) => tabs.filter((tab) => (active ? tab.active : url.some((p) => matches(p, tab.url)))).map(asSeen),
           sendMessage: async (id, msg) => { sent.push([id, structuredClone(msg)]); return deliver(id, msg); },
         },
@@ -26,7 +29,16 @@ function worker(tabs, { deliver = async () => ({ ok: true }) } = {}) {
     },
   });
   return {
-    sent, badges, colours, clock,
+    sent, badges, colours, clock, storage,
+    close: async (tabId) => { await listeners.removed(tabId, {}); },
+    install: async (reason) => { await listeners.installed({ reason }); },
+    /** What a page or frame that opens in tab `id` is told. */
+    hello: async (id = 7) => {
+      let answer;
+      assert.equal(listeners.message({ type: 'sv:hello' }, { tab: { id } }, (r) => { answer = JSON.stringify(r); }), true);
+      await settle();
+      return JSON.parse(answer);   // which is how Chrome delivers it
+    },
     press: async (command = 'toggle-vanish') => { await listeners.command(command); await settle(); },
     hear: (msg, sender, reply = () => {}) => listeners.message(msg, sender, reply),
   };
@@ -125,15 +137,82 @@ describe('the frames of a meeting page', () => {
 
   test('learn that you are gone when they open later', async () => {
     const sw = worker([]);
-    const hello = async () => {
-      let answer;
-      assert.equal(sw.hear({ type: 'sv:hello' }, { tab: { id: 7 } }, (r) => { answer = r; }), true);
-      await settle();
-      return structuredClone(answer);
-    };
-    assert.deepEqual(await hello(), { visible: true });
+    assert.equal((await sw.hello()).visible, true);
     sw.hear({ type: 'sv:state', visible: false }, { tab: { id: 7 } });
-    assert.deepEqual(await hello(), { visible: false });
+    assert.equal((await sw.hello()).visible, false);
+  });
+});
+
+describe('a meeting page that is reloaded while you are gone', () => {
+  const tab = { id: 7 };
+  const vanish = (sw) => {
+    sw.hear({ type: 'sv:state', visible: false }, { tab });
+    sw.hear({ type: 'sv:room', room: 'JPEG' }, { tab });
+  };
+
+  test('learns that you are, gets the room, and has the badge back that Chrome cleared', async () => {
+    const sw = worker([]);
+    vanish(sw);
+    sw.badges[7] = '';
+    assert.deepEqual(await sw.hello(), { visible: false, room: 'JPEG' });
+    assert.equal(sw.badges[7], 'OFF');
+  });
+
+  test('learns it from a service worker that has been asleep meanwhile', async () => {
+    const before = worker([]);
+    vanish(before);
+    assert.equal((await worker([], { storage: before.storage }).hello()).visible, false);
+  });
+
+  test('is the only one: other tabs, and this one once you are back, know nothing of it', async () => {
+    const sw = worker([]);
+    vanish(sw);
+    assert.deepEqual(await sw.hello(8), { visible: true });
+    sw.hear({ type: 'sv:state', visible: true }, { tab });
+    assert.deepEqual(await sw.hello(), { visible: true });
+    assert.deepEqual(sw.storage.session, {});
+  });
+
+  test('leaves nothing behind when the tab is closed', async () => {
+    const sw = worker([]);
+    vanish(sw);
+    await sw.close(7);
+    assert.deepEqual(sw.storage.session, {});
+  });
+
+  test('nothing of it goes to the disk, or to your other computers', () => {
+    const sw = worker([]);
+    vanish(sw);
+    assert.deepEqual([sw.storage.values, sw.storage.synced], [{}, {}]);
+  });
+});
+
+describe('the settings that used to be synced', () => {
+  const setUp = (here, synced) => {
+    const sw = worker([], { storage: new FakeStorage(here) });
+    Object.assign(sw.storage.synced, synced);
+    return sw;
+  };
+
+  test('come along in an update, and stay where they are for computers that have not had it', async () => {
+    const sw = setUp({}, { enabled: false, sensitivity: 0.8 });
+    await sw.install('update');
+    assert.deepEqual(sw.storage.values, { enabled: false, sensitivity: 0.8 });
+    assert.deepEqual(sw.storage.synced, { enabled: false, sensitivity: 0.8 });
+  });
+
+  test('never replace any of this computer', async () => {
+    const sw = setUp({ sensitivity: 0.2 }, { enabled: false, sensitivity: 0.8 });
+    await sw.install('update');
+    assert.deepEqual(sw.storage.values, { sensitivity: 0.2 });
+  });
+
+  test('are left alone when Chrome itself was updated, or the extension is new here', async () => {
+    for (const reason of ['chrome_update', 'install']) {
+      const sw = setUp({}, { enabled: false });
+      await sw.install(reason);
+      assert.deepEqual(sw.storage.values, {});
+    }
   });
 });
 

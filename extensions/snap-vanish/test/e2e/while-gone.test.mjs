@@ -5,7 +5,7 @@
 // Without the model files, for the reason given in vanish.test.mjs.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { cannotRun, openBrowser } from './harness/meeting.mjs';
+import { cannotRun, openBrowser, until } from './harness/meeting.mjs';
 import { emptyRoom, personAt, traceOfYou } from './harness/scene.mjs';
 
 const LOW_RESOLUTION = { width: { exact: 160 }, height: { exact: 120 } };
@@ -128,5 +128,117 @@ describe('while you are gone', { skip: cannotRun({ models: false }) }, () => {
     await meeting.snap();
     await meeting.othersSee(emptyRoom);
     assert.ok(await meeting.othersHear() > 0.1);
+  });
+});
+
+describe('reloading the meeting page while you are gone', { skip: cannotRun({ models: false }) }, () => {
+  const CALL = { video: true, audio: true };
+  /** The room went through a JPEG. */
+  const ROOM = { tolerance: 14, forFrames: 10 };
+
+  let browser;
+  before(async () => { browser = await openBrowser({ models: 'missing' }); });
+  after(() => browser?.close());
+
+  const neverSeen = async (meeting) => {
+    const film = await meeting.film(0);
+    assert.ok(film.length > 5, 'control: the others get a picture');
+    for (const { tiles } of film) assert.ok(traceOfYou(tiles) < 2, 'the others saw you');
+  };
+
+  test('leaves you gone, with your room in the picture, until you snap', async (t) => {
+    const { meeting } = await browser.joinCall(t);
+    await meeting.vanish();
+    for (let times = 0; times < 2; times++) {
+      await meeting.reload({ joining: CALL });
+      await meeting.othersSee(emptyRoom, ROOM);
+      assert.equal(await meeting.othersHear(), 0, 'the others can hear you');
+      await neverSeen(meeting);
+      assert.equal(await meeting.badge(), 'OFF');
+    }
+    await meeting.snap();
+    await meeting.othersSee(personAt());
+    assert.ok(await meeting.othersHear() > 0.1, 'the sound did not come back');
+    assert.equal(await meeting.badge(), '');
+
+    await meeting.reload({ joining: CALL });
+    await meeting.othersSee(personAt(), { forFrames: 10 });
+    assert.ok(await meeting.othersHear() > 0.1, 'back is back, also after another reload');
+  });
+
+  test('without the camera leaves you silent, and the shortcut brings you back', async (t) => {
+    const { meeting } = await browser.joinCall(t);
+    await meeting.vanish();
+    await meeting.reload({ joining: { audio: true } });
+    assert.equal(await meeting.othersHear(), 0, 'the others can hear you');
+    const popup = await browser.openPopup(t);
+    await popup.says(/Vanished · camera off[^]*before this page was loaded/);
+    await popup.close();
+    await meeting.snap();
+    await until('you can be heard again', async () => await meeting.othersHear() > 0.1, 5000);
+    assert.equal(await meeting.badge(), '');
+  });
+
+  test('leaves you gone when it was the page that crashed', async (t) => {
+    const { meeting } = await browser.joinCall(t);
+    await meeting.vanish();
+    await meeting.reload({ joining: CALL, crashed: true });
+    await meeting.othersSee(emptyRoom, ROOM);
+    assert.equal(await meeting.othersHear(), 0, 'the others can hear you');
+    await neverSeen(meeting);
+  });
+
+  test('leaves you gone when the extension was updated in between', async (t) => {
+    const { meeting } = await browser.joinCall(t);
+    await meeting.vanish();
+    await browser.install();
+    await meeting.reload({ joining: CALL });
+    assert.equal(await meeting.othersHear(), 0, 'the others can hear you');
+    await neverSeen(meeting);
+    await until('the badge says so', async () => await meeting.badge() === 'OFF', 3000);
+    await meeting.snap();
+    await meeting.othersSee(personAt());
+  });
+
+  test('does not concern the next tab', async (t) => {
+    const { meeting } = await browser.joinCall(t);
+    await meeting.vanish();
+    const other = await browser.openMeeting(t);
+    await other.join();
+    await other.othersSee(personAt(), { forFrames: 5 });
+  });
+});
+
+describe('another computer on which you use Snap Vanish', { skip: cannotRun({ models: false }) }, () => {
+  let browser;
+  before(async () => { browser = await openBrowser({ models: 'missing' }); });
+  after(() => browser?.close());
+
+  test('cannot bring you back by switching it off there', async (t) => {
+    const { meeting } = await browser.joinCall(t);
+    await meeting.vanish();
+    await browser.inWorker(() => chrome.storage.sync.set({ enabled: false, muteOnVanish: false }));
+    await meeting.othersSee(emptyRoom, { forFrames: 20 });
+    assert.equal(await meeting.othersHear(), 0, 'the others can hear you');
+  });
+
+  test('had settings in common with this one, which are kept in the update', async () => {
+    const kept = { sensitivity: 0.7, muteOnVanish: false };
+    const setUp = (local) => browser.inWorker(async (values, here) => {
+      await chrome.storage.local.clear();
+      await chrome.storage.local.set(here);
+      await chrome.storage.sync.set(values);
+    }, kept, local);
+    const here = () => browser.inWorker(() => chrome.storage.local.get());
+    await browser.inWorker(() => chrome.storage.sync.clear());
+    await setUp({});
+    await browser.install();
+    await until('they have moved here', async () => (await here()).sensitivity === 0.7, 3000);
+    assert.deepEqual(await here(), kept);
+    // Only once: from then on it is this computer that counts.
+    await setUp({ sensitivity: 0.2 });
+    await browser.install();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(await here(), { sensitivity: 0.2 });
   });
 });

@@ -58,8 +58,8 @@ describe('the settings in the popup', () => {
   test('are saved once, where you let go of a slider, and follow it until then', async () => {
     const popup = await openPopup();
     let writes = 0;
-    const { set } = popup.extension.storage.api.sync;
-    popup.extension.storage.api.sync.set = (values) => { writes++; return set(values); };
+    const { set } = popup.extension.storage.api.local;
+    popup.extension.storage.api.local.set = (values) => { writes++; return set(values); };
     for (const ms of [1500, 2000, 2500]) await popup.dustDurationMs.drag(ms);
     assert.equal(popup.dustDurationOut.textContent, '2.5s');
     assert.equal(writes, 0);
@@ -69,7 +69,7 @@ describe('the settings in the popup', () => {
 
   test('go back to what is saved when Chrome refuses a change, and say so', async () => {
     const popup = await openPopup();
-    popup.extension.storage.api.sync.set = () => Promise.reject(new Error('MAX_WRITE_OPERATIONS_PER_MINUTE'));
+    popup.extension.storage.api.local.set = () => Promise.reject(new Error('MAX_WRITE_OPERATIONS_PER_MINUTE'));
     await popup.muteOnVanish.set(false);
     assert.equal(popup.muteOnVanish.checked, true);
     assert.match(popup.says, /did not save/);

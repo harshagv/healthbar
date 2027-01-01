@@ -88,6 +88,13 @@ export class Call {
   status() { return this.ask('sv:status'); }
   toggle() { return this.ask('sv:toggle'); }
 
+  /** The extension is updated behind this page, which goes on with the old script. */
+  updateExtension() {
+    const { runtime } = this.page.isolated.self.chrome;
+    runtime.id = undefined;
+    runtime.sendMessage = () => { throw new Error('Extension context invalidated.'); };
+  }
+
   // ------------------------------------------------- what the others get
 
   /** The picture going out right now. */

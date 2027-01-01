@@ -26,22 +26,25 @@ describe('settings', () => {
     const storage = new FakeStorage({ sensitivity: 0.8 });
     const { SV } = load(storage.api);
     await SV.loadSettings();
-    await storage.api.sync.set({ dustDirection: 'left' });
+    await storage.api.local.set({ dustDirection: 'left' });
     assert.deepEqual(plain(SV.settings), { ...plain(SV.DEFAULTS), sensitivity: 0.8, dustDirection: 'left' });
   });
 
-  test('ignore what the browser keeps elsewhere', () => {
-    let changed;
-    const { SV } = load({ onChanged: { addListener: (fn) => { changed = fn; } } });
-    changed({ enabled: { newValue: false } }, 'local');
-    assert.equal(SV.settings.enabled, true);
+  test('do not change here when you change them on another computer', async () => {
+    const storage = new FakeStorage({ sensitivity: 0.8 });
+    const { SV } = load(storage.api);
+    await storage.api.sync.set({ enabled: false });
+    assert.deepEqual(plain(await SV.loadSettings()), { ...plain(SV.DEFAULTS), sensitivity: 0.8 });
+    await storage.api.sync.set({ enabled: false, muteOnVanish: false, sensitivity: 0.1 });
+    await storage.api.sync.remove('sensitivity');
+    assert.deepEqual(plain(SV.settings), { ...plain(SV.DEFAULTS), sensitivity: 0.8 });
   });
 
   test('go back to the default when a saved one is removed', async () => {
     const storage = new FakeStorage({ sensitivity: 0.8 });
     const { SV } = load(storage.api);
     await SV.loadSettings();
-    await storage.api.sync.remove('sensitivity');
+    await storage.api.local.remove('sensitivity');
     assert.equal(SV.settings.sensitivity, SV.DEFAULTS.sensitivity);
   });
 
@@ -51,13 +54,13 @@ describe('settings', () => {
     const heard = [];
     SV.onSettingsChange(() => { throw new Error('broken listener'); });
     SV.onSettingsChange((settings) => heard.push(settings.sensitivity));
-    await storage.api.sync.set({ sensitivity: 0.2 });
+    await storage.api.local.set({ sensitivity: 0.2 });
     assert.deepEqual(heard, [0.2]);
     assert.match(log[0].text, /broken listener/);
   });
 
   test('are the defaults when the browser cannot read them', async () => {
-    const refusing = { sync: { get: () => Promise.reject(new Error('storage is unavailable')) } };
+    const refusing = { local: { get: () => Promise.reject(new Error('storage is unavailable')) } };
     for (const storage of [refusing, undefined]) {
       const { SV } = load(storage);
       assert.deepEqual(plain(await SV.loadSettings()), plain(SV.DEFAULTS));

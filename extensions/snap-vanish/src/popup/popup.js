@@ -36,7 +36,7 @@ function paintOutputs() {
 }
 
 async function load() {
-  const values = await chrome.storage.sync.get(DEFAULTS);
+  const values = await chrome.storage.local.get(DEFAULTS);
   for (const k of [...RANGES, ...SELECTS]) $(k).value = values[k];
   for (const k of CHECKS) $(k).checked = !!values[k];
   paintOutputs();
@@ -45,7 +45,7 @@ async function load() {
 /** What the popup shows is what is saved: if Chrome refuses, go back to what it has. */
 async function save(k, value) {
   try {
-    await chrome.storage.sync.set({ [k]: value });
+    await chrome.storage.local.set({ [k]: value });
   } catch (e) {
     await load();
     answer(`Chrome did not save that: ${e.message}`, 'err');
@@ -55,8 +55,7 @@ async function save(k, value) {
 function wire() {
   for (const k of RANGES) {
     $(k).addEventListener('input', paintOutputs);
-    // Only where you let go. Chrome allows 120 writes a minute, which dragging
-    // uses up in no time, and drops the rest.
+    // Only where you let go: every value on the way there would go to the disk.
     $(k).addEventListener('change', () => save(k, Number($(k).value)));
   }
   for (const k of CHECKS) {

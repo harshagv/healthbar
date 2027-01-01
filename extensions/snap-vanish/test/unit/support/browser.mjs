@@ -64,9 +64,10 @@ export class Page {
    *                              `hangs`, or `crashed` for a graphics process that went away
    * @param {Function} o.askForMic what the microphone permission question comes to
    * @param {boolean} o.readsTracks whether this browser has MediaStreamTrackProcessor
+   * @param {object} o.notes       what an earlier page in this tab left in its sessionStorage
    * @param {boolean} o.helperFrame an iframe from the meeting's own site, without the call
    */
-  constructor({ extension, clock, camera, url, platform = 'MacIntel', models = {}, askForMic = async () => {}, readsTracks = true, helperFrame = false }) {
+  constructor({ extension, clock, camera, url, platform = 'MacIntel', models = {}, askForMic = async () => {}, readsTracks = true, helperFrame = false, notes = {} }) {
     Object.assign(this, { extension, clock, camera, platform, askForMic, readsTracks, location: new URL(url) });
     this.models = { present: true, loadMs: 100, latencyMs: 15, ...models };
     this.elements = [];
@@ -78,6 +79,8 @@ export class Page {
     this.uncaught = [];         // what a browser would only have logged to the console
     this.onFrame = [];
     this.onRepaint = [];
+    this.onHide = [];
+    this.notes = notes;         // sessionStorage, which the next page in the tab finds as it was left
     this.nextFrame = this.nextRepaint = clock.now;
     this.clickedAt = -Infinity;
     // Each world of each page has classes of its own to patch, as in Chrome.
@@ -141,7 +144,15 @@ export class Page {
       Worker: class { constructor() { return new FakeModels(page); } },
       Blob: class {},
       URL: { createObjectURL: () => 'blob:models', revokeObjectURL() {} },
-      addEventListener: (type, fn) => { if (type === 'message') page.listeners.push({ world, fn }); },
+      addEventListener: (type, fn) => {
+        if (type === 'message') page.listeners.push({ world, fn });
+        if (type === 'pagehide') page.onHide.push(fn);
+      },
+      sessionStorage: {
+        getItem: (k) => page.notes[k] ?? null,
+        setItem: (k, v) => { page.notes[k] = v; },
+        removeItem: (k) => { delete page.notes[k]; },
+      },
       postMessage: (data) => page.post(data),
       requestAnimationFrame: (fn) => page.onRepaint.push(fn),
       createImageBitmap: async (from) => ({ width: from.videoWidth ?? from.width, height: from.videoHeight ?? from.height, pixels: from.pixels.slice(), close() {} }),
@@ -181,6 +192,9 @@ export class Page {
       text: async () => '', blob: async () => ({}), arrayBuffer: async () => new ArrayBuffer(1),
     };
   }
+
+  /** Chrome leaves the page: for another one, or to load it again. */
+  hide() { for (const fn of this.onHide) fn(); }
 
   /** What the meeting's own code calls to get the camera. */
   getUserMedia(constraints = { video: true, audio: true }) {
@@ -349,27 +363,43 @@ function softMask({ width, height, pixels }) {
 
 // ------------------------------------------------------- Chrome around the page
 
-/** chrome.storage as the extension uses it. */
+/**
+ * chrome.storage as the extension uses it: on this computer (`values`), on all
+ * of yours (`synced`), and in memory until the browser quits (`session`).
+ */
 export class FakeStorage {
   #listeners = [];
-  constructor(values = {}) { this.values = values; }
+  synced = {};
+  session = {};
 
-  api = {
-    sync: {
-      get: async (defaults) => ({ ...defaults, ...this.values }),
-      set: async (values) => this.#change(values, {}),
-      remove: async (key) => this.#change({}, { [key]: true }),
-    },
-    onChanged: { addListener: (fn) => this.#listeners.push(fn) },
-  };
+  constructor(values = {}) {
+    this.values = values;
+    this.api = {
+      local: this.#area('local', values),
+      sync: this.#area('sync', this.synced),
+      session: this.#area('session', this.session),
+      onChanged: { addListener: (fn) => this.#listeners.push(fn) },
+    };
+  }
 
-  #change(set, removed) {
-    const changes = {};
-    for (const [k, newValue] of Object.entries(set)) changes[k] = { oldValue: this.values[k], newValue };
-    // Chrome leaves `newValue` out altogether when a key is removed.
-    for (const k of Object.keys(removed)) { changes[k] = { oldValue: this.values[k] }; delete this.values[k]; }
-    Object.assign(this.values, set);
-    for (const fn of this.#listeners) fn(changes, 'sync');
+  #area(name, values) {
+    const change = (set, removed) => {
+      const changes = {};
+      for (const [k, newValue] of Object.entries(set)) changes[k] = { oldValue: values[k], newValue };
+      // Chrome leaves `newValue` out altogether when a key is removed.
+      for (const k of removed) { changes[k] = { oldValue: values[k] }; delete values[k]; }
+      Object.assign(values, set);
+      for (const fn of this.#listeners) fn(changes, name);
+    };
+    return {
+      /** Everything, the keys in a list, or those of an object that has the defaults. */
+      get: async (wanted) => {
+        if (!Array.isArray(wanted)) return { ...wanted, ...values };
+        return Object.fromEntries(wanted.filter((k) => k in values).map((k) => [k, values[k]]));
+      },
+      set: async (set) => change(structuredClone(set), []),
+      remove: async (keys) => change({}, [keys].flat()),
+    };
   }
 }
 
@@ -377,7 +407,7 @@ export class FakeStorage {
 export class Extension {
   #frames = new Map();           // page → its content script's listeners
   announced = [];                // what content scripts told the rest of the extension
-  /** What a frame that opens later hears about the rest of its tab. */
+  /** What a page or a frame that has just opened hears about its tab. */
   hello = async () => ({ visible: true });
 
   constructor(settings = {}) { this.storage = new FakeStorage({ ...settings }); }

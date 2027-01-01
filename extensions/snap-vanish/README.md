@@ -29,7 +29,7 @@ vanish.
 
 After an update, reload meeting tabs that are still open. Until then the call
 goes on with your plain camera. If you were gone at that moment you stay gone,
-and a snap brings you back.
+through the reload as well, and a snap brings you back.
 
 ### Building it yourself
 
@@ -57,6 +57,13 @@ Bump `version` in `manifest.json` first, then tag that commit
 | **Popup** | On/off, **Snap now**, sensitivity, dust duration and direction |
 | **Capture empty room** | Click it, then step out of frame: you have 5 seconds. Gives the cleanest result. |
 
+**Gone is gone, until you come back** or close the tab. Reloading the page, a
+crash or joining another meeting in the same tab doesn't bring you back: the new
+page gets neither camera nor microphone before it knows that you are gone. The
+others then see your room as it was when you vanished. The toolbar button says
+`OFF` all the while. Once back, the room has to be learned again before you can
+vanish the next time.
+
 Vanishing is refused while the room behind you isn't known yet, and the popup
 says what to do about it. Capturing is refused while somebody is in the picture,
 and while you are gone.
@@ -64,6 +71,9 @@ and while you are gone.
 **Switched off** in the popup, the extension steps aside: you come back if you
 were gone, the camera goes straight through, the models stop, its microphone
 is released, and snaps and the shortcut do nothing.
+
+Settings belong to this computer. What you change on another one has no effect
+here, least of all on a call you are gone from.
 
 ---
 
@@ -133,7 +143,10 @@ lens. The mic is used only to *confirm* — a sharp 2–8kHz transient within
 closing door would do it.
 
 **Privacy.** No network calls at runtime. The models ship inside the zip, video
-and audio stay in the tab, and nothing is written to disk.
+and audio stay in the tab, and nothing but your settings is written to disk.
+While you are gone, Chrome's memory holds one picture of your empty room, for
+the case that the page is reloaded. It is dropped when you come back, close the
+tab or quit Chrome.
 
 ---
 
@@ -183,13 +196,13 @@ src/
   page/shim.js        MAIN world — intercepts getUserMedia, owns the output canvas
   content.js          isolated world — the capture → segment → composite loop
   lib/
-    settings.js       defaults, storage sync, sensitivity → thresholds
+    settings.js       defaults, storage, sensitivity → thresholds
     plate.js          the learned empty room
     dust.js           dissolve front + particle system
     snap.js           two-beat snap gesture state machine
     audio.js          2–8kHz transient detector (confirmation only)
   popup/              on/off, Snap now, sensitivity, duration, direction
-  sw.js               keyboard shortcut routing, toolbar badge
+  sw.js               keyboard shortcut routing, toolbar badge, who is gone in which tab
   vendor/             MediaPipe — fetched, never committed
 scripts/fetch-vendor.sh
 .github/workflows/extensions.yml     (at the root of the repo)

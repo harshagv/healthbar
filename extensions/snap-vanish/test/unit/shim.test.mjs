@@ -147,10 +147,10 @@ describe('the old getUserMedia, with callbacks', () => {
   });
 });
 
-describe('a frame of the page that opens while you are gone', () => {
+for (const [what, helperFrame] of [['a frame of the page that opens', true], ['a page that is reloaded', false]]) describe(`${what} while you are gone`, () => {
   /** Asks for camera and microphone at once; `after` ms later it is told that you are gone. */
   const open = (after) => {
-    const call = new Call({ helperFrame: true });
+    const call = new Call({ helperFrame });
     call.extension.hello = () => new Promise((resolve) => call.clock.setTimeout(() => resolve({ visible: false }), after));
     const opened = call.openCamera().then(() => { call.openedAt = call.clock.now; });
     return Object.assign(call, { opened, askedAt: call.clock.now });
@@ -169,13 +169,20 @@ describe('a frame of the page that opens while you are gone', () => {
     }
   });
 
-  test('does not wait longer than a second for an answer', async () => {
+  test('does not wait longer than three seconds for an answer', async () => {
     const call = open(60_000);
-    await call.run(1100);
-    assert.ok(call.openedAt - call.askedAt <= 1000, `${call.openedAt - call.askedAt} ms`);
+    await call.run(3100);
+    assert.ok(call.openedAt - call.askedAt <= 3000, `${call.openedAt - call.askedAt} ms`);
     await call.run(200);
     assert.equal(call.showsYou, true, 'the call must not wait for an answer that never comes');
     assert.equal(call.hears(), true);
+  });
+
+  test('hides you as soon as an answer comes that took even longer', async () => {
+    const call = open(4000);
+    await call.run(4200);
+    assert.equal(call.showsYou, false);
+    assert.equal(call.hears(), false);
   });
 });
 

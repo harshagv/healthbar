@@ -37,6 +37,8 @@
   const FIRST_ANSWER = 30000;
   /** How long after it began a click may be recognised as one, ms. */
   const CLICK_FADES = 150;
+  /** How long a page waits to hear whether you are gone, ms. The shim waits as long. */
+  const ASKING = 3000;
 
   const state = {
     /** Shared by every camera in this page, and by its microphones. */
@@ -70,6 +72,8 @@
   let settingsLoaded = false;
   let hadCamera = false;
   let turnedAt = -Infinity;
+  /** You vanished before this page was loaded, and have not come back yet. */
+  let stillGone = false;
   /** Set once the extension has been reloaded behind this page: see retire(). */
   let retired = false;
 
@@ -882,6 +886,9 @@
     const { notice } = state;
     if (notice && (performance.now() > notice.until || !notice.stillSo())) state.notice = null;
     if (state.notice) return state.notice.reason;
+    if (stillGone) {
+      return `gone since before this page was loaded — snap or hit Snap now to come back${lastRoom ? '' : ' (until then the others get black)'}`;
+    }
     if (!state.visible && [...feeds.values()].some((feed) => !feed.sure)) {
       return 'the room this camera sees is not known, so the others get the last one that was, or black, until you come back';
     }
@@ -905,6 +912,7 @@
     turnedAt = now;
     setVisible(!state.visible);
     tell({ type: 'sv:state', visible: state.visible });
+    if (!state.visible) keepRoom();
     console.debug(TAG, state.visible ? 'reappearing' : 'vanishing', `(${source})`);
     return { ok: true, visible: state.visible };
   }
@@ -912,6 +920,7 @@
   function setVisible(visible) {
     state.visible = visible;
     state.notice = null;
+    if (visible) stillGone = false;
     syncMic();
     for (const feed of feeds.values()) {
       try { feed.turn(); } catch (e) { feed.rescue(null, e); }
@@ -922,6 +931,66 @@
   function follow(visible) {
     if (visible === state.visible || retired || performance.now() - turnedAt < 1000) return;
     setVisible(visible);
+  }
+
+  // ------------------------------------------------- gone, and the page reloaded
+
+  /** Leaves the room with the service worker, for this page's successor to show. */
+  async function keepRoom() {
+    try {
+      const jpeg = await lastRoom.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
+      const room = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(jpeg);
+      });
+      if (!state.visible) tell({ type: 'sv:room', room });
+    } catch (_) { /* then the others get black after a reload, but never you */ }
+  }
+
+  /** The other end of it. Not by fetch() of a data: URL, which the page's CSP may refuse. */
+  async function restoreRoom(room) {
+    try {
+      const jpeg = new Blob([Uint8Array.from(atob(room), (c) => c.charCodeAt(0))], { type: 'image/jpeg' });
+      const picture = await createImageBitmap(jpeg);
+      const canvas = new OffscreenCanvas(picture.width, picture.height);
+      canvas.getContext('2d').drawImage(picture, 0, 0);
+      lastRoom ??= canvas;
+    } catch (_) { /* as above */ }
+  }
+
+  /**
+   * An update makes the service worker forget, and "reload the tab" is just what
+   * you are told to do after one. So a script left behind by an update puts a
+   * note in the tab for the next one: that you are gone, and nothing else.
+   */
+  const NOTE = '__snapvanish_gone';
+  window.addEventListener('pagehide', () => {
+    if (state.visible || chrome.runtime?.id) return;
+    try { sessionStorage.setItem(NOTE, '1'); } catch (_) { /* the site may not store anything */ }
+  });
+
+  function takeNote() {
+    try {
+      const gone = sessionStorage.getItem(NOTE) !== null;
+      sessionStorage.removeItem(NOTE);
+      return gone;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** Asks whether you are gone in this tab, and if so, sees to it that you are gone here too. */
+  async function askWhetherGone() {
+    const noted = window === window.top && takeNote();
+    if (noted) tell({ type: 'sv:state', visible: false });
+    const answer = await tell({ type: 'sv:hello' });
+    if (!noted && answer?.visible !== false) return;
+    follow(false);
+    if (state.visible) return;
+    stillGone = window === window.top;
+    if (answer?.room) await restoreRoom(answer.room);
   }
 
   /**
@@ -1018,7 +1087,7 @@
     return {
       ok: true,
       enabled: SV.settings.enabled,
-      ready: inCall() && (feeds.size === 0 || !!feed),
+      ready: (inCall() || stillGone) && (feeds.size === 0 || !!feed),
       visible: state.visible,
       muted: mutedNow,
       mlReady: state.mlReady,
@@ -1041,13 +1110,20 @@
     };
   }
 
+  function answerWithoutCall({ type, source }) {
+    if (type === 'sv:status') return status();
+    // Without a camera there is nothing to vanish from. But still gone from
+    // before, you are muted here, and there has to be a way back.
+    if (type === 'sv:toggle' && stillGone) return toggleVanish(source || 'popup');
+    return { ok: false, reason: 'not ready yet — no camera in this page' };
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type === 'sv:follow') { follow(msg.visible); return false; }
     if (!['sv:toggle', 'sv:capture-plate', 'sv:status'].includes(msg?.type)) return false;
     if (!inCall()) {
       // The first answer wins, and it should be that of the frame with the call.
-      const answer = msg.type === 'sv:status' ? status() : { ok: false, reason: 'not ready yet — no camera in this page' };
-      setTimeout(() => reply({ ...answer, idle: true }), 150);
+      setTimeout(() => reply({ ...answerWithoutCall(msg), idle: true }), 150);
     } else if (msg.type === 'sv:toggle') {
       reply({ ...toggleVanish(msg.source || 'popup'), visible: state.visible });
     } else if (msg.type === 'sv:capture-plate') {
@@ -1060,12 +1136,10 @@
 
   SV.onSettingsChange(sync);
   SV.loadSettings().then(async () => {
-    // A frame that opens while you are gone must not show you, or let you be
-    // heard. The shim hands nothing out before it is told how things stand, but
-    // like the shim we wait a second at most: the call must go on.
-    const hello = window === window.top ? null :
-      tell({ type: 'sv:hello' }).then((others) => { if (others) follow(others.visible); });
-    await Promise.race([hello, new Promise((resolve) => setTimeout(resolve, 1000))]);
+    // A page that is reloaded while you are gone, or a frame that opens then,
+    // must not show you, or let you be heard. The shim hands nothing out before
+    // it is told how things stand, but like the shim we don't wait forever.
+    await Promise.race([askWhetherGone(), new Promise((resolve) => setTimeout(resolve, ASKING))]);
     settingsLoaded = true;
     sync();
   });

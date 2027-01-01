@@ -110,7 +110,7 @@ describe('snapping your fingers', { skip: cannotRun({ models: true }) }, () => {
 
   test('snapping does nothing while the switch in the popup is off', async (t) => {
     const meeting = await inCall(t);
-    await browser.inWorker(() => chrome.storage.sync.set({ enabled: false }));
+    await browser.inWorker(() => chrome.storage.local.set({ enabled: false }));
     await until('the extension steps aside', async () => !(await meeting.status()).mlReady);
     await snapFingers(meeting, { audibly: true });
     await stillThere(meeting);

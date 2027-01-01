@@ -216,7 +216,8 @@ export async function openBrowser({ models = 'shipped', installed = true } = {})
       // Every test starts from the defaults, but with the shortest dust the popup offers.
       await inWorker(async (values) => {
         await chrome.storage.sync.clear();
-        await chrome.storage.sync.set(values);
+        await chrome.storage.local.clear();
+        await chrome.storage.local.set(values);
       }, { dustDurationMs: 400, ...settings });
     }
     const page = await openTab(t, (tab) => PICTURES && !t.passed && savePicture(tab, t.name));
@@ -226,7 +227,7 @@ export async function openBrowser({ models = 'shipped', installed = true } = {})
     await refuseRealDevices(page);
     const tabId = extension && await inWorker(async () =>
       (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id);
-    return meetingIn(page, (message) => inWorker((id, m) => chrome.tabs.sendMessage(id, m).catch(() => null), tabId, message));
+    return meetingIn(page, tabId, (message) => inWorker((id, m) => chrome.tabs.sendMessage(id, m).catch(() => null), tabId, message));
   }
 
   /** A meeting you have joined, with your empty room already captured. */
@@ -238,7 +239,7 @@ export async function openBrowser({ models = 'shipped', installed = true } = {})
     return { meeting, stream };
   }
 
-  function meetingIn(page, tellExtension) {
+  function meetingIn(page, tabId, tellExtension) {
     const { evaluate } = page;
     /** What the popup asks for. Used to know when to go on, never as the result of a test. */
     const status = () => tellExtension({ type: 'sv:status' });
@@ -281,7 +282,32 @@ export async function openBrowser({ models = 'shipped', installed = true } = {})
         live: window.webcam.tracks.filter((track) => track.readyState === 'live').map((track) => track.kind),
       })),
 
+      /** What the toolbar button says while this tab is in front. */
+      badge: () => inWorker((id) => chrome.action.getBadgeText({ tabId: id }), tabId),
+
       // ---- you
+
+      /**
+       * Reloads the page, and waits until it is there. `joining` with these
+       * constraints, it asks for camera and microphone as early as it can.
+       */
+      async reload({ joining, crashed = false } = {}) {
+        const { identifier } = await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+          window.reloaded = true;
+          addEventListener('DOMContentLoaded', async () => {
+            const wanted = ${JSON.stringify(joining ?? null)};
+            if (wanted) { meeting.send(await meeting.open(wanted)); window.joined = true; }
+          });` });
+        if (crashed) {
+          page.send('Page.crash').catch(() => {});   // never answered
+          await sleep(500);
+        } else {
+          await evaluate(() => { window.reloaded = false; });
+        }
+        await page.send('Page.reload');
+        await until('the page is back', () => evaluate((join) => window.reloaded && !!window.meeting && (!join || !!window.joined), !!joining).catch(() => false));
+        await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+      },
 
       snap: () => page.pressShortcut(),
 
@@ -293,7 +319,7 @@ export async function openBrowser({ models = 'shipped', installed = true } = {})
       async vanish() {
         const since = await meeting.now();
         await meeting.snap();
-        const { dustDurationMs } = await inWorker(() => chrome.storage.sync.get('dustDurationMs'));
+        const { dustDurationMs } = await inWorker(() => chrome.storage.local.get('dustDurationMs'));
         const frames = 80 + Math.ceil((dustDurationMs / 1000) * FPS);
         await until('the dust has settled', () => evaluate((s, n) => window.meeting.framesSince(s) > n, since, frames));
         await meeting.othersSee(emptyRoom);

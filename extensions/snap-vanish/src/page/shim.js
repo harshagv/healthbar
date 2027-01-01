@@ -59,13 +59,15 @@
   let requests = 0;
 
   /**
-   * An embedded frame may open while you are gone, and has to ask first. Until
-   * the answer is there its meeting gets nothing, but it never waits for long.
+   * You may be gone already: the page was reloaded, or this is an embedded frame
+   * that opens late. The isolated world asks, and until it has told us the
+   * meeting gets nothing. That takes a few ms; should no answer ever come, the
+   * call goes on without one.
    */
   let answered;
-  const answer = window === window.top ? null : new Promise((resolve) => {
+  const answer = new Promise((resolve) => {
     answered = resolve;
-    setTimeout(resolve, 1000);
+    setTimeout(resolve, 3000);
   });
 
   function post(type, payload) {
@@ -289,7 +291,7 @@
 
     const patched = lookNative(async function (constraints) {
       const real = await original.call(this, constraints);
-      if (answer) await answer;
+      await answer;
       return handOut(real);
     }, original);
     patched.__snapVanishPatched = true;
@@ -303,7 +305,7 @@
     Navigator.prototype[key] = lookNative(function (constraints, done, failed) {
       if (typeof done !== 'function') return original.apply(this, arguments);
       return original.call(this, constraints, async (real) => {
-        if (answer) await answer;
+        await answer;
         let stream;
         try { stream = handOut(real); } catch (err) { failed?.(err); return; }
         done(stream);
@@ -327,7 +329,7 @@
     if (d.type !== 'state') return;
     ({ gone, muted } = d.payload);
     liveMics.forEach(applyMic);
-    answered?.();
+    answered();
   });
 
   console.debug(TAG, 'camera shim installed');

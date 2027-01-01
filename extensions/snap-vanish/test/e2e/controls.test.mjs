@@ -16,7 +16,7 @@ describe('the controls', { skip: cannotRun({ models: false }) }, () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     return chrome.action.getBadgeText({ tabId: tab.id });
   });
-  const stored = (key) => browser.inWorker(async (k) => (await chrome.storage.sync.get(k))[k], key);
+  const stored = (key) => browser.inWorker(async (k) => (await chrome.storage.local.get(k))[k], key);
 
   test('the popup opens without errors and shows the current settings and shortcut', async (t) => {
     await browser.openMeeting(t, { settings: { sensitivity: 0.8, dustDurationMs: 2500, dustDirection: 'up', muteOnVanish: false } });
@@ -265,7 +265,6 @@ describe('the controls of a freshly installed extension', { skip: cannotRun({ mo
     await until('"Snap now" can be clicked', async () => !(await popup.read('disabled', '#snapNow')), 5000);
   });
 
-  // Last, because it uses up what chrome.storage allows an extension per minute.
   test('dragging the duration slider back and forth still saves where you let go', async (t) => {
     await browser.openMeeting(t);
     const popup = await browser.openPopup(t);
@@ -287,5 +286,5 @@ describe('the controls of a freshly installed extension', { skip: cannotRun({ mo
     assert.equal(await popup.read('textContent', '#dustDurationOut'), '4.0s');
   });
 
-  const stored = (key) => browser.inWorker(async (k) => (await chrome.storage.sync.get(k))[k], key);
+  const stored = (key) => browser.inWorker(async (k) => (await chrome.storage.local.get(k))[k], key);
 });
